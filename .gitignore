@@ -51,6 +51,10 @@ Temporary Items
 debug/
 target/
 
+# Bazel output directories and local configuration
+bazel-*
+.bazelrc.local
+
 ### Golang ###
 go.work
 go.work.sum
