@@ -88,8 +88,8 @@ fn sync_walk<H: HashMode>(
 
         let proof = source
             .change_proof(
-                start_root.clone(),
-                end_root.clone(),
+                *start_root,
+                *end_root,
                 start_key.as_deref(),
                 end_key.as_deref(),
                 limit,
@@ -99,7 +99,7 @@ fn sync_walk<H: HashMode>(
         target
             .verify_change_proof(
                 &proof,
-                end_root.clone(),
+                *end_root,
                 start_key.as_deref(),
                 end_key.as_deref(),
                 limit,
@@ -462,7 +462,7 @@ fn test_walk_without_limit_splits_large_changes<H: HashMode>() {
 
     let first = f
         .source
-        .change_proof(f.start_root.clone(), f.end_root.clone(), None, None, None)
+        .change_proof(f.start_root, f.end_root, None, None, None)
         .unwrap();
     assert!(first.batch_ops().len() < f.changes);
     first.write_to_vec(&mut Vec::new()).unwrap();

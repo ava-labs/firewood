@@ -428,11 +428,15 @@ mod tests {
         let mut children = DenseChildren::new();
         children.insert(
             PathComponent::ALL[1].0,
-            HashType::Rlp(smallvec![TWO_BYTE_LIST, EMPTY_LEAF_PATH, 0x01]),
+            HashType::Rlp(
+                firewood_storage::InlineRlp::new(&[TWO_BYTE_LIST, EMPTY_LEAF_PATH, 0x01]).unwrap(),
+            ),
         );
         children.insert(
             PathComponent::ALL[2].0,
-            HashType::Rlp(smallvec![TWO_BYTE_LIST, EMPTY_LEAF_PATH, 0x02]),
+            HashType::Rlp(
+                firewood_storage::InlineRlp::new(&[TWO_BYTE_LIST, EMPTY_LEAF_PATH, 0x02]).unwrap(),
+            ),
         );
         let node = ProofNode {
             key: pathbuf_from_nibbles(&[0]),

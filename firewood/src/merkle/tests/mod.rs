@@ -1198,8 +1198,7 @@ fn test_proof_generation_stops_at_max_proof_items<H: HashMode>() {
     let mut wire = Vec::new();
     range.write_to_vec(&mut wire).unwrap();
     let decoded = FrozenRangeProof::from_slice(&wire).unwrap();
-    verify_range_proof_structure(&decoded, root_hash.clone(), None, None, H::ALGORITHM, None)
-        .unwrap();
+    verify_range_proof_structure(&decoded, root_hash, None, None, H::ALGORITHM, None).unwrap();
 
     let change = target
         .change_proof(None, None, source.nodestore(), None)

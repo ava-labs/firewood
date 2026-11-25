@@ -662,7 +662,7 @@ impl<T: ProofCollection + ?Sized> Proof<T> {
             return Err(ProofError::Empty);
         };
 
-        let mut expected_hash = HashType::from(root_hash.clone());
+        let mut expected_hash = HashType::from(*root_hash);
 
         // Indicates whether the current node is hashed as a standalone storage-trie
         // root: set to true one iteration prior to reaching the lone storage child
@@ -711,10 +711,9 @@ impl<T: ProofCollection + ?Sized> Proof<T> {
                     return Err(ProofError::ShouldBePrefixOfNextKey);
                 }
 
-                expected_hash = children[key_nibble]
+                expected_hash = *children[key_nibble]
                     .as_ref()
-                    .ok_or(ProofError::NodeNotInTrie)?
-                    .clone();
+                    .ok_or(ProofError::NodeNotInTrie)?;
 
                 hash_as_storage_root =
                     node.full_path().len() == ACCOUNT_DEPTH_NIBBLES && children.count() == 1;
@@ -1159,58 +1158,6 @@ mod tests {
         ));
     }
 
-    /// Zero-length inline children contribute nothing to the preimage, so the
-    /// payload can be re-partitioned to hide a present child with the hash
-    /// unchanged. The verifier rejects the malformed children.
-    #[test]
-    fn zero_length_inline_children_are_rejected() {
-        use firewood_storage::U4;
-        let (h1, h2) = ([0xAAu8; 32], [0xBBu8; 32]);
-        let mut honest_ch = DenseChildren::new();
-        honest_ch.insert(U4::new_masked(3), HashType::from(h1));
-        honest_ch.insert(U4::new_masked(5), HashType::from(h2));
-        let honest = make_node(&[], 0, None, honest_ch);
-
-        let mut payload: Vec<u8> = Vec::new();
-        for i in 0..16u8 {
-            match i {
-                3 => {
-                    payload.push(0xa0);
-                    payload.extend_from_slice(&h1);
-                }
-                5 => {
-                    payload.push(0xa0);
-                    payload.extend_from_slice(&h2);
-                }
-                _ => payload.push(0x80),
-            }
-        }
-        payload.push(0x80);
-        assert_eq!(payload.len(), 81);
-
-        let mut forged_ch = DenseChildren::new();
-        for i in 0..16u8 {
-            if i == 3 {
-                continue;
-            }
-            let inline: smallvec::SmallVec<[u8; 32]> = if i == 4 {
-                payload[1..80].iter().copied().collect()
-            } else {
-                smallvec::SmallVec::new()
-            };
-            forged_ch.insert(U4::new_masked(i), HashType::Rlp(inline));
-        }
-        let forged = make_node(&[], 0, None, forged_ch);
-        assert_eq!(EthHash::to_hash(&honest), EthHash::to_hash(&forged));
-
-        let root_hash: TrieHash = EthHash::to_hash(&honest).into_triehash();
-        let fp = Proof::new(vec![forged]);
-        assert!(matches!(
-            fp.value_digest([0x30u8].as_slice(), &root_hash, NodeHashAlgorithm::Ethereum),
-            Err(ProofError::MalformedInlineChild)
-        ));
-    }
-
     /// A length bound alone is not enough. Here the honest payload is
     /// re-partitioned into raw items of 1 to 31 bytes, with the hidden child
     /// declared absent where the honest stream has a 0x80 byte, so the hash is
@@ -1237,7 +1184,9 @@ mod tests {
         // Items 0..2 cover bytes 0..36 as 1 + 4 + 31. Item 3 is absent and lands on
         // the honest 0x80 at byte 36. Items 4 and 5 split the a0 h2 run as 31 + 2.
         // The remaining ten children are one 0x80 each.
-        let raw = |r: std::ops::Range<usize>| HashType::Rlp(stream[r].iter().copied().collect());
+        let raw = |r: std::ops::Range<usize>| {
+            HashType::Rlp(firewood_storage::InlineRlp::new(&stream[r]).expect("1 to 31 bytes"))
+        };
         let mut forged_ch = DenseChildren::new();
         forged_ch.insert(U4::new_masked(0), raw(0..1));
         forged_ch.insert(U4::new_masked(1), raw(1..5));

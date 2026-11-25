@@ -10,6 +10,7 @@
 use std::num::NonZeroUsize;
 
 use firewood_storage::HashType;
+use firewood_storage::InlineRlp;
 use firewood_storage::NodeHashAlgorithm;
 use firewood_storage::PathBuf;
 use firewood_storage::TrieHash;
@@ -508,7 +509,13 @@ impl<'a> ReadItem<'a> for HashType {
                     check_inline_node(inline).map_err(|err| {
                         reader.invalid_item("inline child", "one RLP list of 1 to 31 bytes", err)
                     })?;
-                    Ok(HashType::Rlp(inline.into()))
+                    InlineRlp::new(inline).map(HashType::Rlp).ok_or_else(|| {
+                        reader.invalid_item(
+                            "inline child",
+                            "one RLP list of 1 to 31 bytes",
+                            format!("{} bytes", inline.len()),
+                        )
+                    })
                 }
                 found => {
                     Err(reader.invalid_item("hash type discriminant", "0 (hash) or 1 (rlp)", found))

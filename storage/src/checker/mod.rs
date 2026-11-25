@@ -467,7 +467,7 @@ where
                     child_path_prefix.0.push(nibble.as_u8());
                     let child_subtrie = SubTrieMetadata {
                         root_address: address,
-                        root_hash: hash.clone(),
+                        root_hash: *hash,
                         parent,
                         depth: depth.saturating_add(1),
                         path_prefix: child_path_prefix,
@@ -884,7 +884,7 @@ mod test {
         test_write_header(
             nodestore,
             high_watermark,
-            Some((root_addr, root_hash.clone().into_triehash())),
+            Some((root_addr, root_hash.into_triehash())),
             FreeLists::default(),
         );
 
@@ -1116,7 +1116,7 @@ mod test {
             .unwrap()
             .persist_info()
             .unwrap();
-        let parent_stored_hash = parent_stored_hash.clone();
+        let parent_stored_hash = *parent_stored_hash;
 
         // run the checker and verify that it returns the HashMismatch error
         let mut visited = LinearAddressRangeSet::new(test_trie.high_watermark).unwrap();
@@ -1165,7 +1165,7 @@ mod test {
 
         let (_, errors) = nodestore.visit_trie(
             test_trie.root_address,
-            test_trie.root_hash.clone(),
+            test_trie.root_hash,
             &mut visited,
             None,
             true,
@@ -1174,10 +1174,7 @@ mod test {
         assert_eq!(errors, vec![]);
 
         // Revisiting with the right hash, or without hash checking, is fine.
-        assert_eq!(
-            visit(&mut visited, test_trie.root_hash.clone(), true),
-            vec![]
-        );
+        assert_eq!(visit(&mut visited, test_trie.root_hash, true), vec![]);
         assert_eq!(visit(&mut visited, HashType::empty(), false), vec![]);
 
         let errors = visit(&mut visited, HashType::empty(), true);

@@ -660,23 +660,6 @@ fn make_proof_node(
     }
 }
 
-/// Under the Ethereum scheme an inline child on the wire must be one RLP list
-/// of 1 to 31 bytes. A zero-length child is refused by the decoder, before any
-/// hashing, so the forged branch payloads it enables never form a proof.
-#[test]
-fn zero_length_inline_child_fails_to_decode() {
-    let mut node = make_proof_node(&[], 0, None, &[3]);
-    node.child_hashes.insert(
-        PathComponent::try_new(4).unwrap().0,
-        HashType::Rlp(smallvec::SmallVec::new()),
-    );
-    let (_, serialized) = make_range_proof_from_single_node::<EthHash>(node);
-    match compress_and_parse_range(&serialized) {
-        Err(ReadError::InvalidItem { item, .. }) => assert_eq!(item, "inline child"),
-        other => panic!("expected an inline child rejection, got {other:?}"),
-    }
-}
-
 /// Wraps a single `ProofNode` in a minimal `FrozenRangeProof` and serializes it.
 /// Returns the proof plus its canonical uncompressed bytes
 /// (`header || body`); parse with [`compress_and_parse_range`].
@@ -932,6 +915,28 @@ fn test_invalid_hash_type_discriminant() {
         }
         other => {
             panic!("Expected InvalidItem {{ item: \"hash type discriminant\" }}, got: {other:?}")
+        }
+    }
+}
+
+#[test]
+fn test_inline_rlp_length_out_of_range() {
+    let node = make_proof_node(&[1], 0, None, &[7]);
+    let (_, data) = make_range_proof_from_single_node::<EthHash>(node);
+    // The child at nibble 7 is written as discriminant 0 at offset 39 and a
+    // 32-byte hash. Rewrite it as an inline RLP of `len` bytes.
+    for len in [0u8, 32] {
+        let mut data = data.clone();
+        data[39] = 1;
+        data.insert(40, len);
+        match compress_and_parse_range(&data) {
+            Err(ReadError::InvalidItem { item, expected, .. }) => {
+                assert_eq!(item, "inline child", "len {len}");
+                assert_eq!(expected, "one RLP list of 1 to 31 bytes", "len {len}");
+            }
+            other => {
+                panic!("Expected InvalidItem {{ item: \"inline child\" }}, got: {other:?}")
+            }
         }
     }
 }

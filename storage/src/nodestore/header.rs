@@ -784,7 +784,7 @@ mod tests {
         let hash = TrieHash::from([42; 32]);
         header.set_root_location(Some((
             LinearAddress::new(NodeStoreHeader::SIZE).unwrap(),
-            hash.clone(),
+            hash,
         )));
         let storage = MemStore::new(bytemuck::bytes_of(&header).to_vec());
         let mut header =

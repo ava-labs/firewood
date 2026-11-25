@@ -254,7 +254,7 @@ impl DatabaseHandle {
     /// root hash, for example when the revision does not exist or an I/O error occurs while
     /// accessing the database.
     pub fn get_revision(&self, root: HashKey) -> Result<GetRevisionResult<'_>, api::Error> {
-        let source = self.db.reconstructible_view(root.clone())?;
+        let source = self.db.reconstructible_view(root)?;
         Ok(GetRevisionResult {
             handle: RevisionHandle::new(source, self.metrics_context.clone(), self),
             root_hash: root,

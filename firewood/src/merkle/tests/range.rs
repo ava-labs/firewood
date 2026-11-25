@@ -3186,7 +3186,7 @@ fn test_range_proof_walk_resumes_after_last_proven_key<H: HashMode>() {
             .unwrap();
         let ctx = verify_range_proof_structure(
             &proof,
-            root_hash.clone(),
+            root_hash,
             start_key.as_deref(),
             Some(end_key),
             H::ALGORITHM,
@@ -3271,7 +3271,7 @@ fn test_range_proof_stops_at_byte_budget<H: HashMode>(limit: Option<usize>, end:
         proof.write_to_vec(&mut Vec::new()).unwrap();
         let ctx = verify_range_proof_structure(
             &proof,
-            root_hash.clone(),
+            root_hash,
             start_key.as_deref(),
             end_key.as_deref(),
             H::ALGORITHM,
@@ -3345,7 +3345,7 @@ fn test_remaining_subtrees_cover_unfetched_keys<H: HashMode>() {
             let proof = merkle.range_proof(start_key, end_key, limit).unwrap();
             let ctx = verify_range_proof_structure(
                 &proof,
-                root_hash.clone(),
+                root_hash,
                 start_key,
                 end_key,
                 H::ALGORITHM,
