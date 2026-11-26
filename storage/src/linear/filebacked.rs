@@ -162,8 +162,11 @@ impl FileBacked {
             context: Some("io_uring setup".to_owned()),
         })?;
 
+        let cache = MemLruCache::new(node_cache_memory_limit.get());
+        firewood_gauge!(CACHE_MEMORY_LIMIT).set_integer(cache.max_size());
+
         Ok(Self {
-            cache: Mutex::new(MemLruCache::new(node_cache_memory_limit.get())),
+            cache: Mutex::new(cache),
             free_list_cache: Mutex::new(EntryLruCache::new(freelist_entries_for_kb(
                 freelist_memory_limit_kb,
             ))),
@@ -202,8 +205,11 @@ impl ReadableStorage for FileBacked {
         // BLOCKING: mutex lock on the node LRU cache. This is in the hot read path; every
         // node lookup acquires this lock. Under concurrent readers the lock becomes a serialization
         // point — all trie traversals contend here. Impact scales with reader concurrency.
-        let mut guard = self.cache.lock();
-        let cached = guard.get(&addr).map(|cached_node| cached_node.0.clone());
+        let cached = self
+            .cache
+            .lock()
+            .get(&addr)
+            .map(|cached_node| cached_node.0.clone());
         firewood_counter!(CACHE_NODE, "mode" => mode.as_str(), "type" => if cached.is_some() { "hit" } else { "miss" }).increment(1);
         cached
     }
@@ -216,11 +222,13 @@ impl ReadableStorage for FileBacked {
     fn free_list_cache(&self, addr: LinearAddress) -> Option<Option<LinearAddress>> {
         // BLOCKING: mutex lock on the free-list LRU cache. Called during node allocation on
         // every proposal/commit. Contends with writes that also update the free-list cache.
-        let mut guard = self.free_list_cache.lock();
-        let cached = guard.pop(&addr);
+        let (cached, len) = {
+            let mut guard = self.free_list_cache.lock();
+            (guard.pop(&addr), guard.len())
+        };
         firewood_counter!(CACHE_FREELIST, "type" => if cached.is_some() { "hit" } else { "miss" })
             .increment(1);
-        firewood_gauge!(FREELIST_CACHE_SIZE).set_integer(guard.len());
+        firewood_gauge!(FREELIST_CACHE_SIZE).set_integer(len);
         cached
     }
 
@@ -229,22 +237,20 @@ impl ReadableStorage for FileBacked {
     }
 
     fn cache_node(&self, addr: LinearAddress, node: SharedNode) {
-        match self.cache_read_strategy {
-            CacheReadStrategy::WritesOnly => {
-                // we don't cache reads
-            }
-            CacheReadStrategy::All => {
-                // BLOCKING: cache mutex on read path (only when CacheReadStrategy::All is set).
+        let cache = match self.cache_read_strategy {
+            CacheReadStrategy::All => true,
+            CacheReadStrategy::BranchReads => !node.is_leaf(),
+            CacheReadStrategy::WritesOnly => false,
+        };
+        if cache {
+            // BLOCKING: cache mutex on the read path, for `CacheReadStrategy::All` and
+            // branch reads under `CacheReadStrategy::BranchReads`.
+            let used = {
                 let mut guard = self.cache.lock();
                 CachedNode(node).insert_into_cache(&mut guard, addr);
-            }
-            CacheReadStrategy::BranchReads => {
-                if !node.is_leaf() {
-                    // BLOCKING: cache mutex on branch-read path (CacheReadStrategy::BranchReads).
-                    let mut guard = self.cache.lock();
-                    CachedNode(node).insert_into_cache(&mut guard, addr);
-                }
-            }
+                guard.current_size()
+            };
+            CachedNode::record_cache_memory_used(used);
         }
     }
 
@@ -289,37 +295,46 @@ impl WritableStorage for FileBacked {
         // BLOCKING: cache mutex held while inserting every node in the batch. This is the write
         // path after a persist; the lock is held for the entire batch iteration, blocking all
         // concurrent reads that need the cache. Larger batches mean longer hold times.
-        let mut guard = self.cache.lock();
-        for maybe_persisted_node in nodes {
-            // Since we know the node is in Allocated state, we can get both address and shared node
-            let (addr, shared_node) = maybe_persisted_node
-                .allocated_info()
-                .expect("node should be allocated");
+        let used = {
+            let mut guard = self.cache.lock();
+            for maybe_persisted_node in nodes {
+                // Since we know the node is in Allocated state, we can get both address and shared node
+                let (addr, shared_node) = maybe_persisted_node
+                    .allocated_info()
+                    .expect("node should be allocated");
 
-            CachedNode(shared_node).insert_into_cache(&mut guard, addr);
-            // The node can now be read from the general cache, so we can delete the local copy
-            maybe_persisted_node.persist_at(addr);
-        }
+                CachedNode(shared_node).insert_into_cache(&mut guard, addr);
+                // The node can now be read from the general cache, so we can delete the local copy
+                maybe_persisted_node.persist_at(addr);
+            }
+            guard.current_size()
+        };
+        CachedNode::record_cache_memory_used(used);
         Ok(())
     }
 
     fn invalidate_cached_nodes<'a>(&self, nodes: impl Iterator<Item = &'a MaybePersistedNode>) {
         // BLOCKING: cache mutex held while evicting all invalidated nodes. Same concern as
         // `write_cached_nodes` — blocks concurrent reads for the duration of the loop.
-        let mut guard = self.cache.lock();
-        for addr in nodes.filter_map(MaybePersistedNode::as_linear_address) {
-            guard.remove(&addr);
-        }
-        // Update cache metrics after removals
-        CachedNode::update_cache_metrics(&guard);
+        let used = {
+            let mut guard = self.cache.lock();
+            for addr in nodes.filter_map(MaybePersistedNode::as_linear_address) {
+                guard.remove(&addr);
+            }
+            guard.current_size()
+        };
+        CachedNode::record_cache_memory_used(used);
     }
 
     fn add_to_free_list_cache(&self, addr: LinearAddress, next: Option<LinearAddress>) {
         // BLOCKING: free-list cache mutex. Called once per freed node during reap; contends
         // with concurrent readers calling `free_list_cache()`.
-        let mut guard = self.free_list_cache.lock();
-        guard.put(addr, next);
-        firewood_gauge!(FREELIST_CACHE_SIZE).set_integer(guard.len());
+        let len = {
+            let mut guard = self.free_list_cache.lock();
+            guard.put(addr, next);
+            guard.len()
+        };
+        firewood_gauge!(FREELIST_CACHE_SIZE).set_integer(len);
     }
 }
 
@@ -424,6 +439,73 @@ mod test {
             freelist_entries_for_kb(NonZero::<usize>::MAX).get(),
             usize::MAX / FREE_LIST_CACHE_ENTRY_SIZE
         );
+    }
+
+    /// The node cache records its memory limit when the file opens, and the memory in use
+    /// after a cached read, a persisted batch, and an invalidation.
+    #[test]
+    fn cache_memory_gauges_follow_the_cache() {
+        use crate::LeafNode;
+        use crate::MaybePersistedNode;
+        use crate::Node;
+        use crate::Path;
+        use crate::registry::CACHE_MEMORY_LIMIT;
+        use crate::registry::CACHE_MEMORY_USED;
+
+        const LIMIT: usize = 1 << 20;
+        let untagged = [("db_tag", "untagged")];
+        let bytes = |n: usize| f64::from(u32::try_from(n).expect("test sizes fit in u32"));
+        let leaf = |value: u8| {
+            SharedNode::new(Node::Leaf(LeafNode {
+                partial_path: Path::new(),
+                value: vec![value].into(),
+            }))
+        };
+        let (read_addr, written_addr) = (
+            LinearAddress::new(2048).unwrap(),
+            LinearAddress::new(4096).unwrap(),
+        );
+
+        let recorder = crate::TestRecorder::default();
+        recorder.with_local_recorder(|| {
+            let file = NamedTempFile::new().unwrap();
+            let fb = FileBacked::new(
+                file.path().to_path_buf(),
+                NonZero::new(LIMIT).unwrap(),
+                nonzero!(10usize),
+                false,
+                true,
+                CacheReadStrategy::All,
+            )
+            .unwrap();
+            let used = || recorder.gauge_value(CACHE_MEMORY_USED, &untagged);
+            assert_eq!(
+                recorder.gauge_value(CACHE_MEMORY_LIMIT, &untagged),
+                Some(bytes(LIMIT)),
+                "the limit was not recorded at open"
+            );
+
+            fb.cache_node(read_addr, leaf(1));
+            let one_node = fb.cache.lock().current_size();
+            assert_eq!(
+                used(),
+                Some(bytes(one_node)),
+                "a cached read was not recorded"
+            );
+
+            let written = MaybePersistedNode::from(leaf(2));
+            written.allocate_at(written_addr);
+            fb.write_cached_nodes([written.clone()]).unwrap();
+            let two_nodes = fb.cache.lock().current_size();
+            assert_eq!(
+                used(),
+                Some(bytes(two_nodes)),
+                "a persisted batch was not recorded"
+            );
+
+            fb.invalidate_cached_nodes([MaybePersistedNode::from(read_addr), written].iter());
+            assert_eq!(used(), Some(0.0), "an invalidation was not recorded");
+        });
     }
 
     #[test]
