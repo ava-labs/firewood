@@ -17,6 +17,7 @@ use firewood::db::DbConfig;
 use firewood::manager::RevisionManagerConfig;
 use firewood::open;
 use firewood_metrics::MetricsContext;
+use firewood_metrics::set_metrics_context;
 
 use crate::BatchOp;
 use crate::BorrowedBytes;
@@ -197,8 +198,13 @@ impl DatabaseHandle {
         }
 
         // Select the concrete `Db<H>` at runtime from the configured algorithm,
-        // validated against the on-disk header, and hold it erased.
-        let db = open(path, args.node_hash_algorithm.into(), cfg)?;
+        // validated against the on-disk header, and hold it erased. Opening runs
+        // under the database's context so that metrics recorded while opening, and
+        // by the persist thread it starts (which inherits the context), carry its tag.
+        let db = {
+            let _guard = set_metrics_context(Some(metrics_context.clone()));
+            open(path, args.node_hash_algorithm.into(), cfg)?
+        };
         Ok(Self {
             db,
             metrics_context,
