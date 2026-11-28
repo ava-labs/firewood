@@ -96,7 +96,7 @@ fn test_partial_proof_round_trip<H: HashMode>() {
     // Commit round 1
     let parent1 = target.revision(root1_target).unwrap();
     let proposal1 = target
-        .apply_change_proof_to_parent(&proof1, &*parent1)
+        .apply_change_proof_to_parent(&proof1, &parent1)
         .unwrap();
     let root_target_after_1 = proposal1.root_hash().unwrap();
     proposal1.commit().unwrap();

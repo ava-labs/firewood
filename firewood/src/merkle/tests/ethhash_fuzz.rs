@@ -534,7 +534,7 @@ fn check_valid_change_proof(
     .unwrap_or_else(|e| panic!("valid change proof structure should verify ({locator}): {e}"));
     let parent = db.revision(start_root.clone()).unwrap();
     let proposal = db
-        .apply_change_proof_to_parent(&change_proof, &*parent)
+        .apply_change_proof_to_parent(&change_proof, &parent)
         .unwrap_or_else(|e| panic!("apply_change_proof_to_parent should succeed ({locator}): {e}"));
     verify_change_proof_root_hash(&change_proof, &ctx, &proposal)
         .unwrap_or_else(|e| panic!("valid change proof root hash should verify ({locator}): {e}"));
@@ -831,7 +831,7 @@ fn check_truncated_change_proof(
     let right_edge = ctx.right_edge_key();
     let parent = db.revision(start_root.clone()).unwrap();
     let proposal = db
-        .apply_change_proof_to_parent(&proof, &*parent)
+        .apply_change_proof_to_parent(&proof, &parent)
         .unwrap_or_else(|e| panic!("apply should succeed ({locator}, limit={limit}): {e}"));
     verify_change_proof_root_hash(&proof, &ctx, &proposal).unwrap_or_else(|e| {
         panic!("honest truncated proof root hash should verify ({locator}, limit={limit}): {e}")
@@ -886,7 +886,7 @@ fn check_truncated_change_proof(
         Err(_) => true,
         Ok(hctx) => {
             let parent = db.revision(start_root.clone()).unwrap();
-            match db.apply_change_proof_to_parent(&holed, &*parent) {
+            match db.apply_change_proof_to_parent(&holed, &parent) {
                 Err(_) => true,
                 Ok(hproposal) => verify_change_proof_root_hash(&holed, &hctx, &hproposal).is_err(),
             }

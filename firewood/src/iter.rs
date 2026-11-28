@@ -673,12 +673,11 @@ mod tests {
     use firewood_storage::DeletedNodeTracking;
     use firewood_storage::EthHash;
     use firewood_storage::HashMode;
-    use firewood_storage::ImmutableProposal;
+    use firewood_storage::ImmutableProposalNodeStore;
     use firewood_storage::MemStore;
     use firewood_storage::MerkleDbHash;
-    use firewood_storage::Mutable;
+    use firewood_storage::MutableProposalNodeStore;
     use firewood_storage::NodeStore;
-    use firewood_storage::Propose;
     use test_case::test_case;
 
     use super::*;
@@ -694,8 +693,8 @@ mod tests {
         };
     }
 
-    pub(super) fn create_test_merkle<H: HashMode>()
-    -> Merkle<NodeStore<Mutable<Propose>, MemStore, H>> {
+    pub(super) fn create_test_merkle<H: HashMode>() -> Merkle<MutableProposalNodeStore<MemStore, H>>
+    {
         let memstore = Arc::new(MemStore::new(Vec::new()));
         let nodestore = NodeStore::new_empty_proposal(memstore, DeletedNodeTracking::Enabled);
         Merkle::from(nodestore)
@@ -887,7 +886,7 @@ mod tests {
     ///  1   F
     ///
     /// The number next to each branch is the position of the child in the branch's children array.
-    fn created_populated_merkle<H: HashMode>() -> Merkle<NodeStore<Mutable<Propose>, MemStore, H>> {
+    fn created_populated_merkle<H: HashMode>() -> Merkle<MutableProposalNodeStore<MemStore, H>> {
         let mut merkle = create_test_merkle::<H>();
 
         merkle
@@ -1187,8 +1186,7 @@ mod tests {
 
         merkle.insert(&branch, branch.into()).unwrap();
 
-        let immutable_merkle: Merkle<NodeStore<Arc<ImmutableProposal>, _, H>> =
-            merkle.try_into().unwrap();
+        let immutable_merkle: Merkle<ImmutableProposalNodeStore<_, H>> = merkle.try_into().unwrap();
         println!("{}", immutable_merkle.dump_to_string().unwrap());
         merkle = immutable_merkle.fork().unwrap();
 

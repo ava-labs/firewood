@@ -420,8 +420,8 @@ fn test_sized_immutable_proposal_target<H: HashMode>() {
         Arc::new(MemStore::new(Vec::new())),
         DeletedNodeTracking::Enabled,
     );
-    let base = Merkle::from(store);
-    let mut proposal = base.fork().unwrap();
+    let base = Arc::new(store);
+    let mut proposal = Merkle::from(NodeStore::new(&base).unwrap());
     proposal.insert(b"key", b"value".as_slice().into()).unwrap();
     let target = proposal.hash();
 
@@ -432,7 +432,7 @@ fn test_sized_immutable_proposal_target<H: HashMode>() {
     // The source is a committed store, the target an immutable proposal,
     // so only the decoded structure can be verified here.
     let change = target
-        .change_proof_sized(base.nodestore(), None, 1_024, None)
+        .change_proof_sized(&*base, None, 1_024, None)
         .unwrap();
     let decoded = FrozenChangeProof::from_slice(&change.wire).unwrap();
     assert_eq!(decoded.hash_mode(), H::ALGORITHM);

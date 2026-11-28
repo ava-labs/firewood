@@ -98,7 +98,7 @@ pub(super) fn verify_and_check<H: HashMode>(
     start_root: api::HashKey,
 ) -> Result<(), api::Error> {
     let parent = db.revision(start_root)?;
-    let proposal = db.apply_change_proof_to_parent(proof, &*parent)?;
+    let proposal = db.apply_change_proof_to_parent(proof, &parent)?;
     verify_change_proof_root_hash(proof, verification, &proposal)
 }
 

@@ -262,10 +262,9 @@ impl<S: ReadableStorage, H> NodeStore<Committed, S, H> {
 /// This means that the nodestore can have children.
 /// Only [`ImmutableProposal`] and [Committed] implement this trait.
 /// [`Mutable<Propose>`] and [`Mutable<Recon>`] do not implement this trait because they are not valid parents.
+/// [`ProposalSource`] builds the [`NodeStoreParent`] a child proposal holds.
 /// TODO(rkuris): Maybe this can be renamed to `ImmutableNodestore`
 pub trait Parentable {
-    /// Returns the parent of this nodestore.
-    fn as_nodestore_parent(&self) -> NodeStoreParent;
     /// Returns the root of this nodestore as a [`Child`]
     fn root_as_child(&self) -> Option<&Child>;
     /// Returns the root hash of this nodestore. This works because all parentable nodestores have a hash
@@ -284,43 +283,56 @@ pub trait Parentable {
     }
 }
 
-impl Parentable for Arc<ImmutableProposal> {
-    fn as_nodestore_parent(&self) -> NodeStoreParent {
-        NodeStoreParent::Proposed(Arc::clone(self))
-    }
+/// A [`Parentable`] nodestore kind that a proposal can be built on.
+///
+/// The parent is passed as the caller's `Arc` so a committed parent can be
+/// held by the proposal, the same way [`ReconstructionSource::committed_anchor`]
+/// pins the revision under a reconstruction. See [`NodeStoreParent::Committed`].
+pub trait ProposalSource<S, H>: Parentable + Sized {
+    /// Returns the parent that a proposal built on `this` holds.
+    fn as_nodestore_parent(this: &Arc<NodeStore<Self, S, H>>) -> NodeStoreParent<S, H>;
+}
+
+impl<S, H> Parentable for Arc<ImmutableProposal<S, H>> {
     fn root_as_child(&self) -> Option<&Child> {
         self.root.as_ref()
     }
 }
 
-impl<S, H> NodeStore<Arc<ImmutableProposal>, S, H> {
+impl<S, H> ProposalSource<S, H> for Arc<ImmutableProposal<S, H>> {
+    fn as_nodestore_parent(this: &Arc<NodeStore<Self, S, H>>) -> NodeStoreParent<S, H> {
+        NodeStoreParent::Proposed(Arc::clone(&this.kind))
+    }
+}
+
+impl<S, H> ImmutableProposalNodeStore<S, H> {
     /// When an immutable proposal commits, we need to reparent any proposal that
     /// has the committed proposal as its parent.
     ///
-    /// `new_id` is the [`CommittedId`] of the new committed revision produced
-    /// from `self` (the just-committed proposal).
+    /// `committed` is the revision `self` now lives in. A reparented proposal
+    /// holds it as its [`NodeStoreParent::Committed`] parent.
     pub fn commit_reparent(
         &self,
-        other: &NodeStore<Arc<ImmutableProposal>, S, H>,
-        new_id: CommittedId,
+        other: &ImmutableProposalNodeStore<S, H>,
+        committed: &Arc<CommittedNodeStore<S, H>>,
     ) {
-        other.kind.commit_reparent(&self.kind, new_id);
+        other.kind.commit_reparent(&self.kind, committed);
     }
 }
 
 impl Parentable for Committed {
-    fn as_nodestore_parent(&self) -> NodeStoreParent {
-        NodeStoreParent::Committed {
-            hash: self.root_hash(),
-            id: self.id,
-        }
-    }
     fn root_as_child(&self) -> Option<&Child> {
         self.root.as_ref()
     }
 }
 
-impl<S: ReadableStorage, H: HashMode> NodeStore<Mutable<Propose>, S, H> {
+impl<S, H> ProposalSource<S, H> for Committed {
+    fn as_nodestore_parent(this: &Arc<NodeStore<Self, S, H>>) -> NodeStoreParent<S, H> {
+        NodeStoreParent::Committed(Arc::clone(this))
+    }
+}
+
+impl<S: ReadableStorage, H: HashMode> MutableProposalNodeStore<S, H> {
     /// Create a new proposal [`NodeStore`] from a parent [`NodeStore`].
     ///
     /// The proposal inherits the parent's hash mode `H`, so it hashes under `H`
@@ -328,10 +340,14 @@ impl<S: ReadableStorage, H: HashMode> NodeStore<Mutable<Propose>, S, H> {
     /// on top of its `H`-typed committed revisions, so the database's hash mode
     /// flows through into hashing.
     ///
+    /// The proposal holds `parent` through [`ProposalSource::as_nodestore_parent`].
+    ///
     /// # Errors
     ///
     /// Returns a [`FileIoError`] if the parent root cannot be read.
-    pub fn new<F: Parentable>(parent: &NodeStore<F, S, H>) -> Result<Self, FileIoError> {
+    pub fn new<F: ProposalSource<S, H>>(
+        parent: &Arc<NodeStore<F, S, H>>,
+    ) -> Result<Self, FileIoError> {
         let mut deleted = Vec::default();
         let root = if let Some(ref root) = parent.kind.root() {
             // Record the replaced root in the future-delete log, unless delete
@@ -348,7 +364,7 @@ impl<S: ReadableStorage, H: HashMode> NodeStore<Mutable<Propose>, S, H> {
             root,
             inner: Propose {
                 deleted,
-                parent: parent.kind.as_nodestore_parent(),
+                parent: F::as_nodestore_parent(parent),
             },
         };
         Ok(NodeStore {
@@ -388,7 +404,7 @@ impl<S: ReadableStorage, H: HashMode> NodeStore<Mutable<Propose>, S, H> {
 
     /// Creates a new [`NodeStore`] from a root node, inheriting the parent from another proposal.
     #[must_use]
-    pub fn from_root(parent: &NodeStore<Mutable<Propose>, S, H>, root: Option<Node>) -> Self {
+    pub fn from_root(parent: &MutableProposalNodeStore<S, H>, root: Option<Node>) -> Self {
         NodeStore {
             kind: Mutable {
                 root,
@@ -505,26 +521,26 @@ impl<T, S, H> NodeStore<Mutable<T>, S, H> {
     }
 }
 
-impl<S: WritableStorage, H: HashMode> NodeStore<Mutable<Propose>, S, H> {
+impl<S: WritableStorage, H: HashMode> MutableProposalNodeStore<S, H> {
     /// Creates a new, empty, [`NodeStore`].
     /// This is used during testing and during the creation of an in-memory merkle for proofs.
     ///
     /// `deleted_node_tracking` controls whether proposals build the future-delete
     /// log; see [`DeletedNodeTracking`].
     pub fn new_empty_proposal(storage: Arc<S>, deleted_node_tracking: DeletedNodeTracking) -> Self {
+        // A fresh empty revision stands in as the parent. Its id belongs to no
+        // revision in any queue, so this proposal can never commit through
+        // `commit_critical_section`.
+        let parent = Arc::new(NodeStore::new_empty_committed(
+            Arc::clone(&storage),
+            deleted_node_tracking,
+        ));
         NodeStore {
             kind: Mutable {
                 root: None,
                 inner: Propose {
                     deleted: Vec::default(),
-                    parent: NodeStoreParent::Committed {
-                        hash: None,
-                        // Sentinel id used only for the empty-trie placeholder
-                        // returned by `new_empty_proposal`; this proposal has
-                        // no real parent revision to identify, so it can never
-                        // commit through `commit_critical_section`.
-                        id: CommittedId::next(),
-                    },
+                    parent: NodeStoreParent::Committed(parent),
                 },
             },
             storage,
@@ -714,103 +730,121 @@ pub struct Committed {
     id: CommittedId,
 }
 
-#[derive(Clone, Debug)]
-pub enum NodeStoreParent {
-    Proposed(Arc<ImmutableProposal>),
-    /// Committed parent. `id` pins identity beyond hash equality: two committed
-    /// revisions can share a `hash` (e.g. an A→B→A round-trip) but always have
-    /// distinct ids, so a proposal whose parent has a stale `id` must NOT be
-    /// committable against a hash-equal sibling. Address would also be unique
-    /// per revision, but it is assigned asynchronously by the persist worker
-    /// and races with proposal creation, so we use a synchronously-assigned
-    /// monotonic id instead.
-    Committed {
-        hash: Option<TrieHash>,
-        id: CommittedId,
-    },
+/// The revision a proposal was built on.
+///
+/// A proposal shares every node it did not change with its parent, by disk
+/// address. The nodes of a committed revision go back on the free list when
+/// the revision after it is reaped, and reaping stops at the oldest revision
+/// something still references, so holding the parent keeps the shared nodes in
+/// place for as long as the proposal can be read. A proposal parent holds its
+/// own parent the same way. This is the proposal counterpart of
+/// `Reconstructed::parent_anchor`.
+#[derive(Debug)]
+pub enum NodeStoreParent<S, H> {
+    /// A proposal that is not yet committed.
+    Proposed(Arc<ImmutableProposal<S, H>>),
+    /// A committed revision. Its [`CommittedId`] identifies it beyond hash
+    /// equality. Two committed revisions can share a root hash, as the two
+    /// ends of a round trip from A to B and back to A do, but their ids always
+    /// differ, so a proposal built on the first one must not be committable
+    /// against the second. Address would also be unique per revision, but the
+    /// persist worker assigns it asynchronously and races with proposal
+    /// creation.
+    Committed(Arc<CommittedNodeStore<S, H>>),
 }
 
-impl PartialEq for NodeStoreParent {
+impl<S, H> NodeStoreParent<S, H> {
+    /// Returns the root hash of the parent.
+    #[must_use]
+    pub fn root_hash(&self) -> Option<TrieHash> {
+        match self {
+            NodeStoreParent::Proposed(proposal) => proposal.root_hash(),
+            NodeStoreParent::Committed(committed) => committed.kind.root_hash(),
+        }
+    }
+
+    /// Returns the id of a committed parent, or `None` for a proposal.
+    #[must_use]
+    pub fn committed_id(&self) -> Option<CommittedId> {
+        match self {
+            NodeStoreParent::Proposed(_) => None,
+            NodeStoreParent::Committed(committed) => Some(committed.kind.id),
+        }
+    }
+}
+
+impl<S, H> Clone for NodeStoreParent<S, H> {
+    fn clone(&self) -> Self {
+        match self {
+            NodeStoreParent::Proposed(proposal) => NodeStoreParent::Proposed(Arc::clone(proposal)),
+            NodeStoreParent::Committed(committed) => {
+                NodeStoreParent::Committed(Arc::clone(committed))
+            }
+        }
+    }
+}
+
+/// Parents are equal when they are the same allocation. Every committed
+/// revision lives in exactly one `Arc`, so for a committed parent this is the
+/// same as comparing [`CommittedId`]s.
+impl<S, H> PartialEq for NodeStoreParent<S, H> {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (NodeStoreParent::Proposed(a), NodeStoreParent::Proposed(b)) => Arc::ptr_eq(a, b),
-            (
-                NodeStoreParent::Committed { hash: ah, id: ai },
-                NodeStoreParent::Committed { hash: bh, id: bi },
-            ) => ah == bh && ai == bi,
+            (NodeStoreParent::Committed(a), NodeStoreParent::Committed(b)) => Arc::ptr_eq(a, b),
             _ => false,
         }
     }
 }
 
-impl Eq for NodeStoreParent {}
-
-/// The root hash of a proposal's committed parent, or an indication that
-/// the parent is another proposal (not yet committed).
-#[derive(Debug, Clone)]
-pub enum CommittedParentHash {
-    /// Parent is committed with this root hash (`None` for an empty trie).
-    Hash(Option<TrieHash>),
-    /// Parent is another proposal, not yet committed.
-    NotCommitted,
-}
+impl<S, H> Eq for NodeStoreParent<S, H> {}
 
 #[derive(Debug)]
 /// Contains state for a proposed revision of the trie.
-pub struct ImmutableProposal {
+pub struct ImmutableProposal<S, H> {
     /// Nodes that have been deleted in this proposal.
     deleted: Box<[MaybePersistedNode]>,
     /// The parent of this proposal.
-    parent: Arc<parking_lot::Mutex<NodeStoreParent>>,
+    parent: Arc<parking_lot::Mutex<NodeStoreParent<S, H>>>,
     /// The root of the trie in this proposal.
     root: Option<Child>,
 }
 
-impl ImmutableProposal {
+impl<S, H> ImmutableProposal<S, H> {
     /// Returns true if the parent of this proposal is the committed revision
     /// identified by `id`.
     ///
-    /// `id` is fully unique per committed revision, so hash comparison would
-    /// be redundant. (We still keep the hash in [`NodeStoreParent::Committed`]
-    /// for the rebase path, which looks up the old parent revision by hash.)
     /// Hash equality alone is not sufficient: a database can produce two
     /// committed revisions with the same root hash (an A→B→A round trip),
     /// and a proposal built off the first "A" must not be committable against
-    /// the second "A" — the deleted list still refers to the *first* A's
-    /// nodes, which may already have been freed and reallocated.
+    /// the second "A". The deleted list still refers to the first A's nodes,
+    /// which can already have been freed and reallocated.
     #[must_use]
     fn parent_id_is(&self, id: CommittedId) -> bool {
+        self.parent.lock().committed_id() == Some(id)
+    }
+
+    /// Returns the committed parent, or `None` when the parent is a proposal.
+    fn committed_parent(&self) -> Option<Arc<CommittedNodeStore<S, H>>> {
         match &*self.parent.lock() {
-            NodeStoreParent::Committed { id: parent_id, .. } => *parent_id == id,
-            NodeStoreParent::Proposed(_) => false,
+            NodeStoreParent::Committed(committed) => Some(Arc::clone(committed)),
+            NodeStoreParent::Proposed(_) => None,
         }
     }
 
-    /// Returns the committed parent's root hash, or indicates the parent
-    /// is another proposal.
-    fn committed_parent_hash(&self) -> CommittedParentHash {
-        match &*self.parent.lock() {
-            NodeStoreParent::Committed { hash, .. } => CommittedParentHash::Hash(hash.clone()),
-            NodeStoreParent::Proposed(_) => CommittedParentHash::NotCommitted,
-        }
-    }
-
-    /// Reparent any of `self`'s parent pointers that still reference
-    /// `committing` (a proposal that just became committed) to point at the
-    /// new committed revision instead.
-    ///
-    /// `new_id` is the [`CommittedId`] assigned to the new committed
-    /// revision; the caller must pass the same id that was used when the
-    /// proposal was converted via [`NodeStore::as_committed`].
-    fn commit_reparent(self: &Arc<Self>, committing: &Arc<Self>, new_id: CommittedId) {
+    /// Reparents `self` onto `committed` when its parent is `committing`, a
+    /// proposal that just committed. `committed` is the revision `committing`
+    /// now lives in.
+    fn commit_reparent(
+        self: &Arc<Self>,
+        committing: &Arc<Self>,
+        committed: &Arc<CommittedNodeStore<S, H>>,
+    ) {
         let mut guard = self.parent.lock();
         if let NodeStoreParent::Proposed(ref parent) = *guard
             && Arc::ptr_eq(parent, committing)
         {
-            *guard = NodeStoreParent::Committed {
-                hash: committing.root_hash(),
-                id: new_id,
-            };
+            *guard = NodeStoreParent::Committed(Arc::clone(committed));
             // Track reparenting events
             firewood_counter!(REPARENTED_PROPOSAL_COUNT).increment(1);
         }
@@ -921,10 +955,10 @@ impl<S, H> Clone for Reconstructed<S, H> {
 
 /// Proposal-specific fields for a mutable nodestore.
 #[derive(Debug)]
-pub struct Propose {
+pub struct Propose<S, H> {
     /// Nodes that have been deleted in this proposal.
     pub(crate) deleted: Vec<MaybePersistedNode>,
-    pub(crate) parent: NodeStoreParent,
+    pub(crate) parent: NodeStoreParent<S, H>,
 }
 
 /// Reconstruction-specific marker for a mutable nodestore.
@@ -944,6 +978,15 @@ pub struct Recon<S, H> {
 /// [`NodeStore::reconstruction_child`].
 pub type MutableReconNodeStore<S, H> = NodeStore<Mutable<Recon<S, H>>, S, H>;
 
+/// A committed revision.
+pub type CommittedNodeStore<S, H> = NodeStore<Committed, S, H>;
+
+/// A proposal that is still being modified, as produced by [`NodeStore::new`].
+pub type MutableProposalNodeStore<S, H> = NodeStore<Mutable<Propose<S, H>>, S, H>;
+
+/// A hashed proposal, converted from a [`MutableProposalNodeStore`].
+pub type ImmutableProposalNodeStore<S, H> = NodeStore<Arc<ImmutableProposal<S, H>>, S, H>;
+
 /// Behaviour that differs between proposal and reconstruction mutable nodestores.
 ///
 /// Types that implement this trait can be used as the `Kind` parameter of [`Mutable`],
@@ -959,7 +1002,7 @@ pub trait MutableKind: std::fmt::Debug {
     fn track_deleted(&mut self, node: MaybePersistedNode);
 }
 
-impl MutableKind for Propose {
+impl<S: std::fmt::Debug, H: std::fmt::Debug> MutableKind for Propose<S, H> {
     #[inline]
     fn track_deleted(&mut self, node: MaybePersistedNode) {
         trace!("Pending delete at {node:?}");
@@ -1073,7 +1116,7 @@ impl<S, H> Clone for NodeStore<Reconstructed<S, H>, S, H> {
     }
 }
 
-impl<S: ReadableStorage, H: HashMode> NodeStore<Arc<ImmutableProposal>, S, H> {
+impl<S: ReadableStorage, H: HashMode> ImmutableProposalNodeStore<S, H> {
     /// Returns true if the parent of this proposal is the committed revision
     /// identified by `id`.
     ///
@@ -1089,11 +1132,11 @@ impl<S: ReadableStorage, H: HashMode> NodeStore<Arc<ImmutableProposal>, S, H> {
         self.kind.parent_id_is(id)
     }
 
-    /// Returns the committed parent's root hash, or indicates the parent
-    /// is another proposal.
+    /// Returns the committed revision this proposal was built on, or `None`
+    /// when its parent is another proposal.
     #[must_use]
-    pub fn committed_parent_hash(&self) -> CommittedParentHash {
-        self.kind.committed_parent_hash()
+    pub fn committed_parent(&self) -> Option<Arc<CommittedNodeStore<S, H>>> {
+        self.kind.committed_parent()
     }
 
     /// Returns this proposal with `parent`'s root in place of its own when the
@@ -1118,21 +1161,9 @@ impl<S: ReadableStorage, H: HashMode> NodeStore<Arc<ImmutableProposal>, S, H> {
         }
         self
     }
-
-    /// Returns a fresh, empty committed view sharing this proposal's storage.
-    ///
-    /// Intended for diffing against an empty parent in `commit_with_rebase`
-    /// when the proposal's recorded committed parent was an empty trie.
-    /// Using a synthetic empty view avoids relying on the manager's revisions
-    /// queue, whose front entry is not guaranteed to be the initial empty
-    /// revision once `max_revisions` is exceeded.
-    #[must_use]
-    pub fn empty_committed_sibling(&self) -> NodeStore<Committed, S, H> {
-        NodeStore::new_empty_committed(self.storage.clone(), self.deleted_node_tracking)
-    }
 }
 
-impl<S: WritableStorage, H: HashMode> NodeStore<Arc<ImmutableProposal>, S, H> {
+impl<S: WritableStorage, H: HashMode> ImmutableProposalNodeStore<S, H> {
     /// Return a Committed version of this proposal, which doesn't have any modified nodes.
     /// This function is used during commit.
     #[must_use]
@@ -1151,12 +1182,12 @@ impl<S: WritableStorage, H: HashMode> NodeStore<Arc<ImmutableProposal>, S, H> {
     }
 }
 
-impl<S: ReadableStorage, H: HashMode> TryFrom<NodeStore<Mutable<Propose>, S, H>>
-    for NodeStore<Arc<ImmutableProposal>, S, H>
+impl<S: ReadableStorage, H: HashMode> TryFrom<MutableProposalNodeStore<S, H>>
+    for ImmutableProposalNodeStore<S, H>
 {
     type Error = FileIoError;
 
-    fn try_from(val: NodeStore<Mutable<Propose>, S, H>) -> Result<Self, Self::Error> {
+    fn try_from(val: MutableProposalNodeStore<S, H>) -> Result<Self, Self::Error> {
         let NodeStore {
             kind,
             storage,
@@ -1269,7 +1300,7 @@ impl<S: ReadableStorage, H: HashMode> RootReader for NodeStore<Committed, S, H> 
     }
 }
 
-impl<S: ReadableStorage, H: HashMode> RootReader for NodeStore<Arc<ImmutableProposal>, S, H> {
+impl<S: ReadableStorage, H: HashMode> RootReader for ImmutableProposalNodeStore<S, H> {
     fn root_node(&self) -> Option<SharedNode> {
         // Use the MaybePersistedNode's as_shared_node method to get the root
         self.kind
@@ -1481,7 +1512,7 @@ where
     }
 }
 
-impl<S: WritableStorage, H: HashMode> NodeStore<Arc<ImmutableProposal>, S, H> {
+impl<S: WritableStorage, H: HashMode> ImmutableProposalNodeStore<S, H> {
     /// Returns the slice of deleted nodes in this proposal (test only).
     #[cfg(any(test, feature = "test_utils"))]
     #[must_use]
@@ -1596,39 +1627,40 @@ mod tests {
     fn test_reparent<H: HashMode>() {
         // create an empty base revision
         let memstore = MemStore::new(Vec::new());
-        let base: NodeStore<Committed, _, H> =
-            NodeStore::new_empty_committed(memstore.into(), DeletedNodeTracking::Enabled);
+        let base: Arc<CommittedNodeStore<_, H>> = Arc::new(NodeStore::new_empty_committed(
+            memstore.into(),
+            DeletedNodeTracking::Enabled,
+        ));
 
         // create an empty r1, check that it's parent is the empty committed version
         let r1 = NodeStore::new(&base).unwrap();
-        let r1: NodeStore<Arc<ImmutableProposal>, _, H> = r1.try_into().unwrap();
-        {
-            let parent = r1.kind.parent.lock();
-            assert!(matches!(
-                *parent,
-                NodeStoreParent::Committed { hash: None, .. }
-            ));
-        }
+        let r1: Arc<ImmutableProposalNodeStore<_, H>> = Arc::new(r1.try_into().unwrap());
+        assert!(matches!(
+            &*r1.kind.parent.lock(),
+            NodeStoreParent::Committed(parent) if Arc::ptr_eq(parent, &base)
+        ));
 
         // create an empty r2, check that it's parent is the proposed version r1
-        let r2: NodeStore<Mutable<Propose>, _, H> = NodeStore::new(&r1).unwrap();
-        let r2: NodeStore<Arc<ImmutableProposal>, _, H> = r2.try_into().unwrap();
-        {
-            let parent = r2.kind.parent.lock();
-            assert!(matches!(*parent, NodeStoreParent::Proposed(_)));
-        }
+        let r2: MutableProposalNodeStore<_, H> = NodeStore::new(&r1).unwrap();
+        let r2: ImmutableProposalNodeStore<_, H> = r2.try_into().unwrap();
+        assert!(matches!(
+            &*r2.kind.parent.lock(),
+            NodeStoreParent::Proposed(parent) if Arc::ptr_eq(parent, &r1.kind)
+        ));
 
         // reparent r2
-        r1.commit_reparent(&r2, CommittedId::next());
+        let committed = Arc::new(r1.as_committed());
+        r1.commit_reparent(&r2, &committed);
 
-        // now check r2's parent, should match the hash of r1 (which is still None)
+        // now check r2's parent is the revision r1 lives in
         let parent = r2.kind.parent.lock();
-        if let NodeStoreParent::Committed { hash, .. } = &*parent {
-            assert_eq!(*hash, r1.root_hash());
-            assert_eq!(*hash, None);
-        } else {
-            panic!("expected committed parent");
-        }
+        assert!(matches!(
+            &*parent,
+            NodeStoreParent::Committed(parent) if Arc::ptr_eq(parent, &committed)
+        ));
+        assert_eq!(parent.root_hash(), r1.root_hash());
+        assert_eq!(parent.root_hash(), None);
+        assert_eq!(parent.committed_id(), Some(committed.committed_id()));
     }
 
     #[hash_mode]
@@ -1636,8 +1668,10 @@ mod tests {
     fn test_slow_giant_node<H: HashMode>() {
         let memstore = Arc::new(MemStore::new(Vec::new()));
         let mut header = NodeStoreHeader::new(H::ALGORITHM);
-        let empty_root: NodeStore<Committed, _, H> =
-            NodeStore::new_empty_committed(Arc::clone(&memstore), DeletedNodeTracking::Enabled);
+        let empty_root: Arc<CommittedNodeStore<_, H>> = Arc::new(NodeStore::new_empty_committed(
+            Arc::clone(&memstore),
+            DeletedNodeTracking::Enabled,
+        ));
 
         let mut node_store = NodeStore::new(&empty_root).unwrap();
 
@@ -1650,7 +1684,7 @@ mod tests {
 
         node_store.root_mut().replace(giant_leaf);
 
-        let node_store = NodeStore::<Arc<ImmutableProposal>, _, H>::try_from(node_store).unwrap();
+        let node_store = ImmutableProposalNodeStore::<_, H>::try_from(node_store).unwrap();
 
         let node_store = node_store.as_committed();
 
@@ -1702,8 +1736,11 @@ mod tests {
             CacheReadStrategy::WritesOnly,
         )?);
         let mut header = NodeStoreHeader::new(H::ALGORITHM);
-        let nodestore: NodeStore<Committed, _, H> =
-            NodeStore::open(&header, storage, DeletedNodeTracking::Enabled)?;
+        let nodestore: Arc<CommittedNodeStore<_, H>> = Arc::new(NodeStore::open(
+            &header,
+            storage,
+            DeletedNodeTracking::Enabled,
+        )?);
 
         let mut proposal = NodeStore::new(&nodestore)?;
 
@@ -1752,9 +1789,9 @@ mod tests {
             })));
         }
 
-        let proposal = NodeStore::<Arc<ImmutableProposal>, _, H>::try_from(proposal)?;
+        let proposal = ImmutableProposalNodeStore::<_, H>::try_from(proposal)?;
 
-        let nodestore = proposal.as_committed();
+        let nodestore = Arc::new(proposal.as_committed());
         nodestore.persist(&mut header)?;
 
         let mut proposal = NodeStore::new(&nodestore)?;
@@ -1782,8 +1819,11 @@ mod tests {
             CacheReadStrategy::WritesOnly,
         )?);
         let mut header = NodeStoreHeader::new(H::ALGORITHM);
-        let base: NodeStore<Committed, _, H> =
-            NodeStore::open(&header, Arc::clone(&storage), DeletedNodeTracking::Enabled)?;
+        let base: Arc<CommittedNodeStore<_, H>> = Arc::new(NodeStore::open(
+            &header,
+            Arc::clone(&storage),
+            DeletedNodeTracking::Enabled,
+        )?);
 
         // Create a proposal with a leaf node and persist it
         let mut proposal = NodeStore::new(&base)?;
@@ -1791,7 +1831,7 @@ mod tests {
             partial_path: Path::from_nibbles_iterator(NibblesIterator::new(b"key")),
             value: b"value".to_vec().into_boxed_slice(),
         }));
-        let proposal = NodeStore::<Arc<ImmutableProposal>, _, H>::try_from(proposal)?;
+        let proposal = ImmutableProposalNodeStore::<_, H>::try_from(proposal)?;
         let committed = proposal.as_committed();
         committed.persist(&mut header)?;
 
@@ -1827,8 +1867,11 @@ mod tests {
             CacheReadStrategy::WritesOnly,
         )?);
         let mut header = NodeStoreHeader::new(H::ALGORITHM);
-        let base: NodeStore<Committed, _, H> =
-            NodeStore::open(&header, Arc::clone(&storage), DeletedNodeTracking::Enabled)?;
+        let base: Arc<CommittedNodeStore<_, H>> = Arc::new(NodeStore::open(
+            &header,
+            Arc::clone(&storage),
+            DeletedNodeTracking::Enabled,
+        )?);
 
         // Create a proposal with a leaf node and persist it
         let mut proposal = NodeStore::new(&base)?;
@@ -1836,7 +1879,7 @@ mod tests {
             partial_path: Path::from_nibbles_iterator(NibblesIterator::new(b"key")),
             value: b"value".to_vec().into_boxed_slice(),
         }));
-        let proposal = NodeStore::<Arc<ImmutableProposal>, _, H>::try_from(proposal)?;
+        let proposal = ImmutableProposalNodeStore::<_, H>::try_from(proposal)?;
         let committed = proposal.as_committed();
         committed.persist(&mut header)?;
 

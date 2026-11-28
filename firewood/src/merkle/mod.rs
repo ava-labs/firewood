@@ -20,7 +20,6 @@ use std::fmt::Debug;
 use std::io::Error;
 use std::iter::once;
 use std::num::NonZeroUsize;
-use std::sync::Arc;
 
 use firewood_metrics::HistogramExt;
 use firewood_metrics::firewood_counter;
@@ -35,13 +34,14 @@ use firewood_storage::HashMode;
 use firewood_storage::HashType;
 use firewood_storage::HashableShunt;
 use firewood_storage::HashedNodeReader;
-use firewood_storage::ImmutableProposal;
+use firewood_storage::ImmutableProposalNodeStore;
 use firewood_storage::LeafNode;
 use firewood_storage::MaybePersistedNode;
 use firewood_storage::MemStore;
 use firewood_storage::MerkleDbHash;
 use firewood_storage::Mutable;
 use firewood_storage::MutableKind;
+use firewood_storage::MutableProposalNodeStore;
 use firewood_storage::NibblesIterator;
 use firewood_storage::Node;
 use firewood_storage::NodeHashAlgorithm;
@@ -50,7 +50,6 @@ use firewood_storage::NodeStore;
 use firewood_storage::Path;
 use firewood_storage::PathBuf;
 use firewood_storage::PathComponent;
-use firewood_storage::Propose;
 use firewood_storage::ReadableStorage;
 use firewood_storage::SharedNode;
 use firewood_storage::TrieHash;
@@ -570,7 +569,7 @@ pub(crate) fn subtrees_right_of(
 fn change_outside_children<S: ReadableStorage, H: HashMode>(
     proof: &FrozenChangeProof,
     verification: &ChangeProofVerificationContext,
-    proving_merkle: &Merkle<NodeStore<Mutable<Propose>, S, H>>,
+    proving_merkle: &Merkle<MutableProposalNodeStore<S, H>>,
     range: CollapseRange<'_>,
 ) -> Result<HashMap<PathBuf, ChildMask>, api::Error> {
     let start_boundary = EdgeBoundary::Left(verification.start_key());
@@ -1330,8 +1329,7 @@ fn verify_range_proof_root_hash<P: ProofCollection<Node = ProofNode>, H: HashMod
     // Build in-memory merkle from key-value pairs
     let memstore = MemStore::new(Vec::new());
     let nodestore = NodeStore::new_empty_proposal(memstore.into(), DeletedNodeTracking::Enabled);
-    let mut proving_merkle: Merkle<NodeStore<Mutable<Propose>, MemStore, H>> =
-        Merkle::from(nodestore);
+    let mut proving_merkle: Merkle<MutableProposalNodeStore<MemStore, H>> = Merkle::from(nodestore);
 
     for (key, value) in key_values {
         proving_merkle.insert(key.as_ref(), value.as_ref().into())?;
@@ -2025,22 +2023,25 @@ impl<T: HashedNodeReader> Merkle<T> {
 }
 
 #[cfg(test)]
-impl<F: firewood_storage::Parentable, S: ReadableStorage, H: HashMode> Merkle<NodeStore<F, S, H>> {
-    /// Forks the current Merkle trie into a new mutable proposal.
+impl<F: firewood_storage::ProposalSource<S, H>, S: ReadableStorage, H: HashMode>
+    Merkle<NodeStore<F, S, H>>
+{
+    /// Forks the current Merkle trie into a new mutable proposal, which holds
+    /// this trie as its parent.
     ///
     /// ## Errors
     ///
     /// Returns an error if the nodestore cannot be created. See [`NodeStore::new`].
-    pub fn fork(&self) -> Result<Merkle<NodeStore<Mutable<Propose>, S, H>>, FileIoError> {
-        NodeStore::new(&self.nodestore).map(Into::into)
+    pub fn fork(self) -> Result<Merkle<MutableProposalNodeStore<S, H>>, FileIoError> {
+        NodeStore::new(&std::sync::Arc::new(self.nodestore)).map(Into::into)
     }
 }
 
-impl<S: ReadableStorage, H: HashMode> TryFrom<Merkle<NodeStore<Mutable<Propose>, S, H>>>
-    for Merkle<NodeStore<Arc<ImmutableProposal>, S, H>>
+impl<S: ReadableStorage, H: HashMode> TryFrom<Merkle<MutableProposalNodeStore<S, H>>>
+    for Merkle<ImmutableProposalNodeStore<S, H>>
 {
     type Error = FileIoError;
-    fn try_from(m: Merkle<NodeStore<Mutable<Propose>, S, H>>) -> Result<Self, Self::Error> {
+    fn try_from(m: Merkle<MutableProposalNodeStore<S, H>>) -> Result<Self, Self::Error> {
         Ok(Merkle {
             nodestore: m.nodestore.try_into()?,
         })
@@ -2048,7 +2049,7 @@ impl<S: ReadableStorage, H: HashMode> TryFrom<Merkle<NodeStore<Mutable<Propose>,
 }
 
 #[cfg(any(test, feature = "test_utils"))]
-impl<S: ReadableStorage, H: HashMode> Merkle<NodeStore<Mutable<Propose>, S, H>> {
+impl<S: ReadableStorage, H: HashMode> Merkle<MutableProposalNodeStore<S, H>> {
     /// Convert a merkle backed by a `Mutable<Propose>` into an `ImmutableProposal`
     ///
     /// This function is only used in benchmarks and tests
@@ -2057,7 +2058,7 @@ impl<S: ReadableStorage, H: HashMode> Merkle<NodeStore<Mutable<Propose>, S, H>> 
     ///
     /// Panics if the conversion fails. This should only be used in tests or benchmarks.
     #[must_use]
-    pub fn hash(self) -> Merkle<NodeStore<Arc<ImmutableProposal>, S, H>> {
+    pub fn hash(self) -> Merkle<ImmutableProposalNodeStore<S, H>> {
         self.try_into().expect("failed to convert")
     }
 }
@@ -2670,7 +2671,7 @@ impl<K: MutableKind, S: ReadableStorage, H: HashMode> Merkle<NodeStore<Mutable<K
     }
 }
 
-impl<S: ReadableStorage, H: HashMode> Merkle<NodeStore<Mutable<Propose>, S, H>> {
+impl<S: ReadableStorage, H: HashMode> Merkle<MutableProposalNodeStore<S, H>> {
     /// Returns the node mapped to by `key_nibbles` where each key element is a
     /// single nibble.
     #[cfg(test)]

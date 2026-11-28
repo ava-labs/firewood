@@ -17,13 +17,12 @@ use firewood_storage::FileIoError;
 use firewood_storage::HashMode;
 use firewood_storage::LeafNode;
 use firewood_storage::MaybePersistedNode;
-use firewood_storage::Mutable;
+use firewood_storage::MutableProposalNodeStore;
 use firewood_storage::NibblesIterator;
 use firewood_storage::Node;
 use firewood_storage::NodeStore;
 use firewood_storage::Path;
 use firewood_storage::PathComponent;
-use firewood_storage::Propose;
 use firewood_storage::logger::error;
 use rayon::ThreadPool;
 
@@ -88,7 +87,7 @@ impl ParallelMerkle {
     /// by the worker threads.
     fn force_root<H: HashMode>(
         &self,
-        proposal: &mut NodeStore<Mutable<Propose>, FileBacked, H>,
+        proposal: &mut MutableProposalNodeStore<FileBacked, H>,
     ) -> Result<Box<BranchNode>, CreateProposalError> {
         // There are 3 different cases to handle depending on the value of the root node.
         //
@@ -133,7 +132,7 @@ impl ParallelMerkle {
     /// In all other cases, the root is already correct.
     fn postprocess_trie<H: HashMode>(
         &self,
-        nodestore: &mut NodeStore<Mutable<Propose>, FileBacked, H>,
+        nodestore: &mut MutableProposalNodeStore<FileBacked, H>,
         mut branch: Box<BranchNode>,
     ) -> Result<Option<Node>, FileIoError> {
         let mut children_iter = branch
@@ -185,7 +184,7 @@ impl ParallelMerkle {
     /// Call by a worker to processes requests from `child_receiver` and send back a response on
     /// `response_sender` once the main thread closes the child sender.
     fn worker_event_loop<H: HashMode>(
-        mut merkle: Merkle<NodeStore<Mutable<Propose>, FileBacked, H>>,
+        mut merkle: Merkle<MutableProposalNodeStore<FileBacked, H>>,
         first_path_component: PathComponent,
         child_receiver: Receiver<BatchOp<Key, Value>>,
         response_sender: Sender<Result<Response, FileIoError>>,
@@ -245,7 +244,7 @@ impl ParallelMerkle {
     /// by the value of the `first_path_component`.
     fn create_worker<H: HashMode>(
         pool: &ThreadPool,
-        proposal: &mut NodeStore<Mutable<Propose>, FileBacked, H>,
+        proposal: &mut MutableProposalNodeStore<FileBacked, H>,
         root_branch: &mut BranchNode,
         first_path_component: PathComponent,
         response_sender: Sender<Result<Response, FileIoError>>,
@@ -296,7 +295,7 @@ impl ParallelMerkle {
     fn merge_children<H: HashMode>(
         &mut self,
         response_channel: Receiver<Result<Response, FileIoError>>,
-        proposal: &mut NodeStore<Mutable<Propose>, FileBacked, H>,
+        proposal: &mut MutableProposalNodeStore<FileBacked, H>,
         root_branch: &mut BranchNode,
     ) -> Result<(), FileIoError> {
         // BLOCKING: `recv()` blocks the coordinator (main) thread waiting for each worker to
@@ -325,7 +324,7 @@ impl ParallelMerkle {
     fn worker<H: HashMode>(
         &mut self,
         pool: &ThreadPool,
-        proposal: &mut NodeStore<Mutable<Propose>, FileBacked, H>,
+        proposal: &mut MutableProposalNodeStore<FileBacked, H>,
         root_branch: &mut BranchNode,
         first_path_component: PathComponent,
         response_sender: Sender<Result<Response, FileIoError>>,
@@ -352,7 +351,7 @@ impl ParallelMerkle {
     fn remove_all_entries<H: HashMode>(
         &mut self,
         pool: &ThreadPool,
-        proposal: &mut NodeStore<Mutable<Propose>, FileBacked, H>,
+        proposal: &mut MutableProposalNodeStore<FileBacked, H>,
         root_branch: &mut BranchNode,
         response_sender: &Sender<Result<Response, FileIoError>>,
     ) -> Result<(), CreateProposalError> {
@@ -406,10 +405,10 @@ impl ParallelMerkle {
     /// Ethereum hash scheme.
     pub fn apply<H: HashMode>(
         &mut self,
-        mut mutable_nodestore: NodeStore<Mutable<Propose>, FileBacked, H>,
+        mut mutable_nodestore: MutableProposalNodeStore<FileBacked, H>,
         batch: impl IntoBatchIter,
         pool: &ThreadPool,
-    ) -> Result<NodeStore<Mutable<Propose>, FileBacked, H>, CreateProposalError> {
+    ) -> Result<MutableProposalNodeStore<FileBacked, H>, CreateProposalError> {
         // Prepare step: Force the root into a branch with no partial path in preparation for
         // performing parallel modifications to the trie.
         let mut root_branch = self.force_root(&mut mutable_nodestore)?;
