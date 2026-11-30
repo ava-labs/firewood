@@ -1123,11 +1123,8 @@ pub fn verify_range_proof<H: ProofCollection<Node = ProofNode>>(
         return Err(api::Error::ProofError(ProofError::NoEndProof));
     }
 
-    // Check every end-proof node's shape before `right_edge` reads its
-    // terminal. Both right-edge arms below authenticate the end proof only
-    // after `right_edge` has classified it, so without this check
-    // `right_edge` could read a position or value that the hash doesn't
-    // commit to.
+    // Nothing walks the end proof when there is no end key and no key-value
+    // pairs, so check its node shapes here. The right-edge walks below repeat it.
     proof.end_proof().check_node_shapes(algorithm)?;
 
     let left_edge_kv = key_values.first().map(|(k, v)| (k.as_ref(), v.as_ref()));

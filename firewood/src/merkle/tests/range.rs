@@ -3110,6 +3110,40 @@ fn test_empty_value_in_out_of_range_end_proof_rejected<H: HashMode>() {
     }
 }
 
+/// With no end key and no key-value pairs, nothing walks the end proof. Under
+/// the Ethereum scheme, the shape check rejects an empty value there.
+#[test]
+fn test_empty_value_in_end_proof_without_end_key_rejected_ethhash() {
+    let items: &[(&[u8], &[u8])] = &[(b"\x05", b"a"), (b"\x10\x50", b"y"), (b"\x10\x60", b"z")];
+    let merkle = init_merkle::<EthHash, _, _, _>(items.iter().copied());
+    let root_hash = merkle.nodestore().root_hash().unwrap();
+    let first = Some(b"\x20".as_slice());
+    let honest = merkle.range_proof(first, None, None).unwrap();
+    assert_eq!(honest.key_values(), []);
+
+    // A proof of `0x10 0x60` holds the value-less branch at `0x10`.
+    let mut end = merkle.prove(b"\x10\x60").unwrap().as_ref().to_vec();
+    let branch = end.iter_mut().find(|node| node.key.len() == 2).unwrap();
+    assert!(branch.value_digest.is_none());
+    branch.value_digest = Some(ValueDigest::Value(Box::default()));
+    let forged = rebuild_range_proof::<EthHash>(honest.start_proof().as_ref(), end, Vec::new());
+
+    let result = verify_range_proof(
+        first,
+        None::<&[u8]>,
+        &root_hash,
+        EthHash::ALGORITHM,
+        &forged,
+    );
+    assert!(
+        matches!(
+            result,
+            Err(crate::api::Error::ProofError(ProofError::EmptyValue))
+        ),
+        "empty value in the end proof must be rejected, got: {result:?}"
+    );
+}
+
 /// Simulates a syncer that fetches one key per range proof, starting from no
 /// start key and resuming wherever [`find_next_key_after_range_proof`] says,
 /// and checks that it retrieves every key up to the end bound once, in order.
