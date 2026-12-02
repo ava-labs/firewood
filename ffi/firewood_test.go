@@ -1456,6 +1456,10 @@ func TestNilVsEmptyValue(t *testing.T) {
 	r.Empty(got, "key4 should have empty value")
 }
 
+func TestIntoErrorWithoutMessage(t *testing.T) {
+	require.Error(t, (&ownedBytes{}).intoError())
+}
+
 // TestDeleteKeyWithChildren verifies that deleting a key that has children (keys
 // that are extensions of it) does not delete the children. This is to ensure
 // Delete doesn't do prefix delete.
@@ -2098,7 +2102,7 @@ func TestProposeOnProposalRehash(t *testing.T) {
 }
 
 func parseKVFromDumpFormat(dumpstr string) ([][]byte, [][]byte, error) {
-	// TODO(AminR443): make this same as dump format outputted by firewood (slightly different, this is a debug one from my replay stuff)
+	// TODO(#2413): make this the same as the dump format output by firewood (this is a replay debug format)
 	keys := make([][]byte, 0)
 	values := make([][]byte, 0)
 	lines := strings.SplitSeq(dumpstr, "\n")

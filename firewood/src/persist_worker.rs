@@ -80,46 +80,8 @@ pub enum PersistError {
 
 /// Handle for managing the background persistence thread.
 ///
-/// # Sequence diagram
-///
-/// Below is an example when `max_persistence_gap` is set to 10:
-#[cfg_attr(doc, aquamarine::aquamarine)]
-/// ```mermaid
-/// sequenceDiagram
-///     participant Caller
-///     participant Main as Main Thread
-///     participant BG as Background Thread
-///     participant Disk
-///
-///     Note over Main: permits = 10
-///
-///     loop Commits 1-4
-///         Caller->>Main: commit()
-///         Main->>Main: store latest revision, permits -= 1
-///         Note right of BG: Sleeping (permits > threshold)
-///     end
-///
-///     Note over Main: permits = 6
-///
-///     Caller->>Main: commit() (5th)
-///     Main->>Main: store latest revision, permits -= 1
-///     Note over Main: permits = 5 = threshold
-///     Main->>BG: notify persist_ready
-///     BG->>Disk: persist latest revision
-///     BG->>BG: release 5 permits
-///     Note over Main: permits = 10
-///
-///     loop Commits 6-8
-///         Caller->>Main: commit()
-///         Main->>Main: store latest revision, permits -= 1
-///         Note right of BG: Sleeping (permits > threshold)
-///     end
-///
-///     Caller->>Main: close()
-///     Main->>BG: shutdown signal
-///     BG->>Disk: persist last committed revision
-///     Note right of Disk: Latest committed revision is persisted
-/// ```
+/// See [Background Persistence](https://ava-labs.github.io/firewood/concepts/background-persistence.html)
+/// in the Firewood book for a sequence diagram of commits and persistence.
 #[derive(Debug)]
 pub(crate) struct PersistWorker<H> {
     /// The background thread responsible for persisting commits async.
@@ -559,9 +521,7 @@ impl<H: HashMode> PersistLoop<H> {
             }
 
             if let Some(revision) = persist_data.latest_committed.take() {
-                self.persist_to_disk(&revision)
-                    .and_then(|()| self.maybe_save_to_root_store(&revision))?;
-                firewood_counter!(COMMITS_TOTAL).increment(1);
+                self.persist_revision(&revision)?;
             }
 
             firewood_histogram!(cheap: PERSIST_CYCLE_DURATION_SECONDS)
@@ -572,10 +532,20 @@ impl<H: HashMode> PersistLoop<H> {
         if let Some(revision) = self.shared.persist_on_shutdown.get().cloned()
             && !self.shared.channel.empty()
         {
-            self.persist_to_disk(&revision)
-                .and_then(|()| self.maybe_save_to_root_store(&revision))?;
+            let cycle_start = std::time::Instant::now();
+            self.persist_revision(&revision)?;
+            firewood_histogram!(cheap: PERSIST_CYCLE_DURATION_SECONDS)
+                .record(cycle_start.elapsed().as_secs_f64());
         }
 
+        Ok(())
+    }
+
+    /// Persists the revision to disk and records its root in the `RootStore`.
+    fn persist_revision(&self, revision: &CommittedRevision<H>) -> Result<(), PersistError> {
+        self.persist_to_disk(revision)
+            .and_then(|()| self.maybe_save_to_root_store(revision))?;
+        firewood_counter!(COMMITS_TOTAL).increment(1);
         Ok(())
     }
 
