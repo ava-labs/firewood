@@ -21,20 +21,19 @@ use firewood_storage::CargoVersion;
 use firewood_storage::CheckOpt;
 use firewood_storage::CheckerReport;
 use firewood_storage::Committed;
-use firewood_storage::CommittedParentHash;
 use firewood_storage::EthHash;
 use firewood_storage::FileBacked;
 use firewood_storage::FileIoError;
 use firewood_storage::GitDescribe;
 use firewood_storage::HashMode;
 use firewood_storage::HashedNodeReader;
-use firewood_storage::ImmutableProposal;
+use firewood_storage::ImmutableProposalNodeStore;
 use firewood_storage::MerkleDbHash;
 use firewood_storage::Mutable;
+use firewood_storage::MutableProposalNodeStore;
 use firewood_storage::NodeHashAlgorithm;
 use firewood_storage::NodeStore;
-use firewood_storage::Parentable;
-use firewood_storage::Propose;
+use firewood_storage::ProposalSource;
 use firewood_storage::ReadableStorage;
 use firewood_storage::Recon;
 use firewood_storage::Reconstructed;
@@ -194,7 +193,7 @@ impl<H: HashMode> api::Db for Db<H> {
         // Proposal created from db
         firewood_counter!(PROPOSALS_CREATED, "base" => "db").increment(1);
 
-        self.propose_with_parent(batch, &*self.manager.current_revision())
+        self.propose_with_parent(batch, &self.manager.current_revision())
     }
 }
 
@@ -392,20 +391,19 @@ impl<H: HashMode> Db<H> {
     ///
     /// Panics if the revision manager cannot create a thread pool.
     #[fastrace::trace(name = "propose")]
-    fn propose_with_parent<F: Parentable>(
+    fn propose_with_parent<F: ProposalSource<FileBacked, H>>(
         &self,
         batch: impl IntoBatchIter,
-        parent: &NodeStore<F, FileBacked, H>,
+        parent: &Arc<NodeStore<F, FileBacked, H>>,
     ) -> Result<Proposal<'_, H>, api::Error> {
         let propose_start = std::time::Instant::now();
         // Return immediately if the background thread is no longer running.
         self.manager.check_persist_error()?;
-        let proposal: NodeStore<Mutable<Propose>, FileBacked, H> = NodeStore::new(parent)?;
+        let proposal: MutableProposalNodeStore<FileBacked, H> = NodeStore::new(parent)?;
         let mutable_nodestore = self
             .manager
             .apply_batch(&self.use_parallel, proposal, batch)?;
-        let immutable: NodeStore<Arc<ImmutableProposal>, FileBacked, H> =
-            mutable_nodestore.try_into()?;
+        let immutable: ImmutableProposalNodeStore<FileBacked, H> = mutable_nodestore.try_into()?;
         let immutable = Arc::new(immutable.share_unchanged_root(parent));
         self.manager.add_proposal(immutable.clone());
 
@@ -463,32 +461,27 @@ impl<H: HashMode> Db<H> {
     ///
     /// Invariant: `key_values` must be sorted by key in ascending order; however,
     /// because debug assertions are disabled, this is not checked.
-    pub fn merge_key_value_range_with_parent<F: Parentable>(
+    pub fn merge_key_value_range_with_parent<F: ProposalSource<FileBacked, H>>(
         &self,
         first_key: Option<impl KeyType>,
         last_key: Option<impl KeyType>,
         key_values: impl IntoIterator<Item: KeyValuePair>,
-        parent: &NodeStore<F, FileBacked, H>,
+        parent: &Arc<NodeStore<F, FileBacked, H>>,
     ) -> Result<Proposal<'_, H>, api::Error>
     where
         NodeStore<F, FileBacked, H>: TrieReader,
     {
-        let merkle = Merkle::from(parent);
+        let merkle = Merkle::from(&**parent);
         let merge_ops = merkle.merge_key_value_range(first_key, last_key, key_values);
-        self.propose_with_parent(merge_ops, merkle.nodestore())
+        self.propose_with_parent(merge_ops, parent)
     }
 
-    pub fn apply_change_proof_to_parent<F: Parentable>(
+    pub fn apply_change_proof_to_parent<F: ProposalSource<FileBacked, H>>(
         &self,
         batch_ops: impl IntoBatchIter,
-        parent: &NodeStore<F, FileBacked, H>,
-    ) -> Result<Proposal<'_, H>, api::Error>
-    where
-        NodeStore<F, FileBacked, H>: HashedNodeReader,
-    {
-        // Create a new proposal from the parent
-        let merkle = Merkle::from(parent);
-        self.propose_with_parent(batch_ops, merkle.nodestore())
+        parent: &Arc<NodeStore<F, FileBacked, H>>,
+    ) -> Result<Proposal<'_, H>, api::Error> {
+        self.propose_with_parent(batch_ops, parent)
     }
 
     /// Verify a change proof and create a proposal from it.
@@ -526,7 +519,7 @@ impl<H: HashMode> Db<H> {
             max_length,
         )?;
         let parent = self.manager.current_revision();
-        let proposal = self.apply_change_proof_to_parent(proof, &*parent)?;
+        let proposal = self.apply_change_proof_to_parent(proof, &parent)?;
         verify_change_proof_root_hash(proof, &verification, &proposal)?;
         Ok(proposal)
     }
@@ -633,10 +626,16 @@ impl<H: HashMode> Db<H> {
 #[derive(Debug)]
 /// A user-visible database proposal.
 ///
+/// A proposal holds the committed revision it was built on, so reads stay
+/// correct however many commits land while it is open. Revisions are reaped
+/// oldest first, so that revision and every newer one stay in memory and keep
+/// their disk space until the proposal, and every view taken of it, is
+/// dropped.
+///
 /// `H` mirrors the parent [`Db`]'s hash mode so the proof verify/write paths
 /// can name it.
 pub struct Proposal<'db, H> {
-    nodestore: Arc<NodeStore<Arc<ImmutableProposal>, FileBacked, H>>,
+    nodestore: Arc<ImmutableProposalNodeStore<FileBacked, H>>,
     db: &'db Db<H>,
 }
 
@@ -709,7 +708,7 @@ impl<H: HashMode> api::DynReconstructed for NodeStore<Reconstructed<FileBacked, 
 
 impl<H: HashMode> api::DbView for Proposal<'_, H> {
     type Iter<'view>
-        = MerkleKeyValueIter<'view, NodeStore<Arc<ImmutableProposal>, FileBacked, H>>
+        = MerkleKeyValueIter<'view, ImmutableProposalNodeStore<FileBacked, H>>
     where
         Self: 'view;
 
@@ -884,49 +883,34 @@ impl<H: HashMode> Proposal<'_, H> {
 
         if !nodestore.parent_id_is(current.committed_id()) {
             // Parent is stale — rebase onto the current revision.
-            let old_parent = match nodestore.committed_parent_hash() {
-                CommittedParentHash::NotCommitted => {
-                    return Err(api::Error::ParentNotCommitted);
-                }
-                CommittedParentHash::Hash(Some(hash)) => Some(db.manager.revision(hash)?),
-                CommittedParentHash::Hash(None) => None,
-            };
+            let old_parent_ref = nodestore
+                .committed_parent()
+                .ok_or(api::Error::ParentNotCommitted)?;
             db.manager.remove_proposal(&nodestore);
 
-            // Empty trie parent — diff against a synthetic empty view.
-            // Avoids depending on the manager's revisions queue, whose front
-            // entry is not guaranteed to still be empty once `max_revisions`
-            // has been exceeded.
-            let empty_parent;
-            let old_parent_ref: &NodeStore<Committed, FileBacked, H> =
-                if let Some(rev) = &old_parent {
-                    rev
-                } else {
-                    empty_parent = nodestore.empty_committed_sibling();
-                    &empty_parent
-                };
-            let old_parent = Merkle::from(old_parent_ref);
-            let batch_ops = DiffMerkleNodeStream::new(old_parent_ref, &*nodestore, Box::default())?
-                .filter_map(|op| {
-                    op.and_then(|op| {
-                        let drop = H::ALGORITHM.is_ethereum()
-                            && changes_only_storage_root(&old_parent, &op)?;
-                        Ok((!drop).then_some(op))
+            let old_parent = Merkle::from(&*old_parent_ref);
+            let batch_ops =
+                DiffMerkleNodeStream::new(&*old_parent_ref, &*nodestore, Box::default())?
+                    .filter_map(|op| {
+                        op.and_then(|op| {
+                            let drop = H::ALGORITHM.is_ethereum()
+                                && changes_only_storage_root(&old_parent, &op)?;
+                            Ok((!drop).then_some(op))
+                        })
+                        .transpose()
                     })
-                    .transpose()
-                })
-                .collect::<Result<Vec<_>, FileIoError>>()?;
+                    .collect::<Result<Vec<_>, FileIoError>>()?;
 
-            let new_proposal = db.propose_with_parent(batch_ops, &**current)?;
+            let new_proposal = db.propose_with_parent(batch_ops, current)?;
             nodestore = new_proposal.nodestore;
         }
 
         let hash = api::DbView::root_hash(&*nodestore);
-        let new_id = db
+        let committed = db
             .manager
             .commit_critical_section(&nodestore, &mut revisions_guard)?;
         drop(revisions_guard);
-        db.manager.commit_cleanup(&nodestore, new_id);
+        db.manager.commit_cleanup(&nodestore, &committed);
         Ok(hash)
     }
 
@@ -945,7 +929,7 @@ impl<H: HashMode> Proposal<'_, H> {
 
     /// Returns a reference to the inner nodestore.
     #[must_use]
-    pub(crate) fn inner_nodestore(&self) -> &NodeStore<Arc<ImmutableProposal>, FileBacked, H> {
+    pub(crate) const fn inner_nodestore(&self) -> &Arc<ImmutableProposalNodeStore<FileBacked, H>> {
         &self.nodestore
     }
 }

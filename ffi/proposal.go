@@ -42,6 +42,10 @@ var errDroppedProposal = fmt.Errorf("proposal %w", ErrDropped)
 // or release a proposal before the database is closed will cause it to block
 // or fail.
 //
+// An open Proposal holds the revision it was built on, and with it every newer
+// revision, so none of them is reclaimed until the Proposal is committed or
+// dropped. Drop proposals that will not be committed.
+//
 // All read operations on a Proposal are thread-safe with respect to each other,
 // and can be performed regardless of the state of the associated database. However,
 // proposals cannot be committed concurrently with other operations that access

@@ -1435,7 +1435,7 @@ fn test_same_change_proof_applied_twice_succeeds<H: HashMode>() {
         .unwrap();
     let parent = target.revision(root1).unwrap();
     let proposal = target
-        .apply_change_proof_to_parent(&proof, &*parent)
+        .apply_change_proof_to_parent(&proof, &parent)
         .unwrap();
     verify_change_proof_root_hash(&proof, &ctx, &proposal).expect("first application must verify");
     drop(parent);

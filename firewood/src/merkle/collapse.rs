@@ -5,12 +5,10 @@ use std::cmp::Ordering;
 
 use firewood_storage::Child;
 use firewood_storage::HashMode;
-use firewood_storage::Mutable;
+use firewood_storage::MutableProposalNodeStore;
 use firewood_storage::Node;
-use firewood_storage::NodeStore;
 use firewood_storage::Path;
 use firewood_storage::PathComponent;
-use firewood_storage::Propose;
 use firewood_storage::ReadableStorage;
 use firewood_storage::ensure_stack;
 
@@ -144,7 +142,7 @@ fn consume_partial_path<'a>(
     Ok(rest)
 }
 
-impl<S: ReadableStorage, H: HashMode> Merkle<NodeStore<Mutable<Propose>, S, H>> {
+impl<S: ReadableStorage, H: HashMode> Merkle<MutableProposalNodeStore<S, H>> {
     /// Collapse the proving trie's root so its structure matches the end
     /// trie's root path.
     ///
@@ -526,13 +524,14 @@ mod tests {
 
     use super::*;
 
-    fn create_test_merkle<H: HashMode>() -> Merkle<NodeStore<Mutable<Propose>, MemStore, H>> {
+    fn create_test_merkle<H: HashMode>() -> Merkle<MutableProposalNodeStore<MemStore, H>> {
         let memstore = Arc::new(MemStore::new(Vec::new()));
-        let nodestore = NodeStore::new_empty_proposal(memstore, DeletedNodeTracking::Enabled);
+        let nodestore =
+            MutableProposalNodeStore::new_empty_proposal(memstore, DeletedNodeTracking::Enabled);
         Merkle { nodestore }
     }
 
-    type TestMerkle<H> = Merkle<NodeStore<Mutable<Propose>, MemStore, H>>;
+    type TestMerkle<H> = Merkle<MutableProposalNodeStore<MemStore, H>>;
 
     fn branch_child<H: HashMode>(m: &mut TestMerkle<H>, keys: &[&[u8]], nibble: u8) -> Child {
         for key in keys {
