@@ -3361,3 +3361,42 @@ fn test_remaining_subtrees_include_out_of_range_terminal<H: HashMode>() {
         [nibble_path(&[2, 5, 8, 0])]
     );
 }
+
+/// With no end key and no key-values there is nothing for an end proof to
+/// anchor, so verification must refuse one. Otherwise a proof for a key below
+/// the start, here `\x00`, marks every child to the right of its path outside
+/// the range and takes their hashes from the proof, hiding `\x12\x10`, which
+/// lies in `[\x12\x00, +inf)`.
+#[hash_mode]
+#[test]
+fn test_unanchored_end_proof_with_no_key_values_is_rejected<H: HashMode>() {
+    let merkle = init_merkle::<H, _, _, _>([
+        (b"\x00".as_slice(), b"v0".as_slice()),
+        (b"\x12", b"v1"),
+        (b"\x12\x10", b"v2"),
+    ]);
+    let root_hash = merkle.nodestore().root_hash().unwrap();
+    let start_key: &[u8] = b"\x12\x00";
+
+    let proof: RangeProof<Box<[u8]>, Box<[u8]>, _> = RangeProof::new(
+        merkle.prove(start_key).unwrap(),
+        merkle.prove(b"\x00").unwrap(),
+        Box::new([]),
+        H::ALGORITHM,
+    );
+
+    let result = verify_range_proof(
+        Some(start_key),
+        None::<&[u8]>,
+        &root_hash,
+        H::ALGORITHM,
+        &proof,
+    );
+    assert!(
+        matches!(
+            result,
+            Err(Error::ProofError(ProofError::UnexpectedEndProof))
+        ),
+        "a range proof hiding `\\x12\\x10` must be rejected, got: {result:?}"
+    );
+}
