@@ -1127,6 +1127,13 @@ pub fn verify_range_proof<H: ProofCollection<Node = ProofNode>>(
     // pairs, so check its node shapes here. The right-edge walks below repeat it.
     proof.end_proof().check_node_shapes(algorithm)?;
 
+    // With no end key and no key-values, the end proof has nothing to anchor
+    // at and is never verified, yet its path would still mark the children
+    // to its right outside the range. The honest generator sends none here.
+    if key_values.is_empty() && last_key_bytes.is_none() && !proof.end_proof().is_empty() {
+        return Err(api::Error::ProofError(ProofError::UnexpectedEndProof));
+    }
+
     let left_edge_kv = key_values.first().map(|(k, v)| (k.as_ref(), v.as_ref()));
     let right_edge_kv = key_values.last().map(|(k, v)| (k.as_ref(), v.as_ref()));
 
