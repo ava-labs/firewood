@@ -67,6 +67,14 @@ pub type FrozenProof = Proof<Box<[ProofNode]>>;
 /// node agrees on which keys and proofs are valid.
 pub const MAX_KEY_BYTES: usize = 1024;
 
+/// Byte budget for the items in a generated range or change proof, counted as
+/// the proof body encodes them. Generation stops before the item that would
+/// take the total past this budget. It always keeps the first item, so a
+/// caller that resumes after the last key in each proof makes progress. The
+/// rest of the body cap (see [`ProofError::BodyTooLarge`]) leaves room for the
+/// boundary proofs.
+pub const PROOF_GENERATION_BUDGET: usize = crate::proofs::MAX_DECOMPRESSED_LEN - 1024 * 1024;
+
 /// The most key-value pairs or batch operations a range or change proof may
 /// hold. Decoding a proof with more fails. Changing it needs coordination
 /// across versions.
@@ -403,7 +411,8 @@ pub trait DbView {
     ///
     /// * `first_key` - If None, start at the lowest key
     /// * `last_key` - If None, continue to the end of the database
-    /// * `limit` - The maximum number of keys in the range proof
+    /// * `limit` - The maximum number of keys in the range proof. The proof can
+    ///   stop earlier at [`PROOF_GENERATION_BUDGET`].
     #[expect(clippy::missing_errors_doc)]
     fn range_proof<K: KeyType>(
         &self,
@@ -480,7 +489,8 @@ pub trait DynDbView: Debug + Send + Sync + 'static {
     ///
     /// * `first_key` - If None, start at the lowest key
     /// * `last_key` - If None, continue to the end of the database
-    /// * `limit` - The maximum number of keys in the range proof
+    /// * `limit` - The maximum number of keys in the range proof. The proof can
+    ///   stop earlier at [`PROOF_GENERATION_BUDGET`].
     #[expect(clippy::missing_errors_doc)]
     fn range_proof(
         &self,
