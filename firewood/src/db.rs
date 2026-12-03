@@ -2192,6 +2192,55 @@ mod test {
         }
     }
 
+    /// Overwriting a key replaces its node with one of the same size, so once the
+    /// oldest revisions are reaped, commits reuse their areas instead of growing
+    /// the file.
+    #[hash_mode]
+    #[test]
+    fn test_overwrites_reuse_freed_areas<H: HashMode>() {
+        let cfg = DbConfig::builder()
+            .manager(RevisionManagerConfig::builder().max_revisions(2).build())
+            .build();
+        let db = TestDb::<H>::new_with_config(cfg);
+
+        // Overwrite one key with a one-byte value and return the high watermark.
+        let commit = |value: u8| {
+            let batch = vec![BatchOp::Put {
+                key: b"key".to_vec(),
+                value: vec![value],
+            }];
+            db.propose(batch).unwrap().commit().unwrap();
+            db.manager.wait_persisted();
+            db.check(CheckOpt {
+                hash_check: false,
+                progress_bar: None,
+            })
+            .db_stats
+            .high_watermark
+        };
+
+        // Until the first reap, nothing is free, so every commit grows the file.
+        let first_watermark = commit(0);
+        let second_watermark = commit(1);
+        assert!(
+            second_watermark > first_watermark,
+            "the second commit reused an area while every revision was still retained"
+        );
+        let third_watermark = commit(2);
+        assert!(
+            third_watermark > second_watermark,
+            "the third commit reused an area while every revision was still retained"
+        );
+
+        // The third commit reaped the oldest revision, so the fourth fits in
+        // the area that the reap freed.
+        let fourth_watermark = commit(3);
+        assert_eq!(
+            fourth_watermark, third_watermark,
+            "the fourth commit grew the file instead of reusing the freed area"
+        );
+    }
+
     #[hash_mode]
     #[test]
     #[expect(clippy::arithmetic_side_effects)]
