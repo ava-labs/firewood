@@ -25,3 +25,10 @@ const SEGMENT: usize = 1024 * 1024;
 pub fn ensure_stack<R>(f: impl FnOnce() -> R) -> R {
     stacker::maybe_grow(RED_ZONE, SEGMENT, f)
 }
+
+/// Runs `f` on a new heap stack segment of `size` bytes. Running many deep walks
+/// on one large segment saves each walk from growing a segment of its own. The
+/// walks still need [`ensure_stack`] in case they outgrow `size`.
+pub fn with_stack<R>(size: usize, f: impl FnOnce() -> R) -> R {
+    stacker::grow(size, f)
+}
