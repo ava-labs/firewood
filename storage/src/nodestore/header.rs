@@ -738,6 +738,69 @@ mod tests {
         assert_eq!(error.kind(), ErrorKind::Unsupported);
     }
 
+    #[hash_mode]
+    #[test]
+    fn read_from_storage_rejects_corrupted_endian_test<H: HashMode>() {
+        let mut header = NodeStoreHeader::new(H::ALGORITHM);
+        // Simulate a corrupted endianness marker.
+        header.endian_test = 0;
+        let storage = MemStore::new(bytemuck::bytes_of(&header).to_vec());
+
+        assert!(NodeStoreHeader::read_from_storage(&storage, H::ALGORITHM).is_err());
+    }
+
+    #[hash_mode]
+    #[test]
+    fn read_from_storage_rejects_corrupted_area_size_hash<H: HashMode>() {
+        let mut header = NodeStoreHeader::new(H::ALGORITHM);
+        // Simulate a corrupted area-size hash.
+        header.area_size_hash = [0; 32];
+        let storage = MemStore::new(bytemuck::bytes_of(&header).to_vec());
+
+        assert!(NodeStoreHeader::read_from_storage(&storage, H::ALGORITHM).is_err());
+    }
+
+    #[hash_mode]
+    #[test_case(*b"firewood-v1-hfix", false; "current")]
+    #[test_case(*b"firewood-v1\0\0\0\0\0", true; "previous")]
+    #[test_case(*b"firewood 0.0.18\0", true; "legacy")]
+    fn read_from_storage_version_requires_recomputation<H: HashMode>(
+        bytes: [u8; 16],
+        recompute: bool,
+    ) {
+        let mut header = NodeStoreHeader::new(H::ALGORITHM);
+        header.version = Version { bytes };
+        let storage = MemStore::new(bytemuck::bytes_of(&header).to_vec());
+        let header = NodeStoreHeader::read_from_storage(&storage, H::ALGORITHM).unwrap();
+
+        assert_eq!(header.must_recompute_storage_hash(), recompute);
+    }
+
+    #[hash_mode]
+    #[test_case(*b"firewood-v1-hfix", true; "current")]
+    #[test_case(*b"firewood-v1\0\0\0\0\0", true; "previous")]
+    #[test_case(*b"firewood 0.0.18\0", false; "legacy")]
+    fn read_from_storage_root_hash_depends_on_version_and_address<H: HashMode>(
+        bytes: [u8; 16],
+        extended: bool,
+    ) {
+        let mut header = NodeStoreHeader::new(H::ALGORITHM);
+        header.version = Version { bytes };
+        let hash = TrieHash::from([42; 32]);
+        header.set_root_location(Some((
+            LinearAddress::new(NodeStoreHeader::SIZE).unwrap(),
+            hash.clone(),
+        )));
+        let storage = MemStore::new(bytemuck::bytes_of(&header).to_vec());
+        let header = NodeStoreHeader::read_from_storage(&storage, H::ALGORITHM).unwrap();
+
+        assert_eq!(header.root_hash(), extended.then_some(hash));
+
+        let mut header = header;
+        header.set_root_location(None);
+        assert_eq!(header.root_hash(), None);
+    }
+
     fn header_with_size(size: u64) -> NodeStoreHeader {
         let mut header = NodeStoreHeader::new(NodeHashAlgorithm::MerkleDB);
         header.set_size(size);
