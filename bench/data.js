@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796368560042,
+  "lastUpdate": 1796627078168,
   "repoUrl": "https://github.com/ava-labs/firewood",
   "entries": {
     "C-Chain Reexecution with Firewood": [
@@ -11279,6 +11279,53 @@ window.BENCHMARK_DATA = {
           {
             "name": "BenchmarkReexecuteRange/[40000001,41000000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - block_accept_ms/ggas",
             "value": 6049.79685431619,
+            "unit": "block_accept_ms/ggas"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "rodrigo",
+            "username": "RodrigoVillar",
+            "email": "77309055+RodrigoVillar@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "760c0a88c12202c9a5faa2283ba0bf9663378995",
+          "message": "test(db): verify commits reuse freed areas (#2462)\n\n## Why this should be merged\n\nRunning [cargo-mutants](https://mutants.rs) against Firewood, the\nlibrary found that no test checks whether space freed by reaped\nrevisions is reused. Both of these mutants\n(`storage/src/nodestore/alloc.rs`) survived the `firewood-storage` and\n`firewood` test suites:\n\n ```diff\npub(crate) fn delete_node(&mut self, node: MaybePersistedNode) ->\nResult<(), FileIoError> {\n -    let Some(addr) = node.as_linear_address() else {\n -    ...\n +    Ok(())\n  }\n ```\n\n ```diff\nfn allocate_from_freed(&mut self, index: AreaIndex) ->\nResult<Option<LinearAddress>, FileIoError> {\n- let free_stored_area_addr =\nself.header.free_lists_mut().get_mut(index);\n -    ...\n +    Ok(None)\n  }\n ```\n\nWith either one, freed areas are never reused and the database file\ngrows on every commit. Existing tests miss this because they discard the\nchecker's `AreaLeaks` errors.\n\n## How this works\n\nThe new test keeps two revisions in memory, the minimum Firewood\naccepts. It then overwrites one key four times and records the high\nwatermark after each commit:\n\n ```text\n commit 1 → grows\n commit 2 → grows    nothing has been freed yet\n commit 3 → grows    reaps the oldest revision\n commit 4 → same     reuses the area the reap freed\n ```\n\n## How this was tested\n\n CI\n\n ## Breaking Changes\n\n - [ ] firewood\n - [ ] firewood-storage\n - [ ] firewood-ffi (C api)\n - [ ] firewood-go (Go api)\n - [ ] fwdctl",
+          "timestamp": "2026-12-03T22:08:01Z",
+          "url": "https://github.com/ava-labs/firewood/commit/760c0a88c12202c9a5faa2283ba0bf9663378995"
+        },
+        "date": 1796627077358,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "BenchmarkReexecuteRange/[33000001,33500000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - mgas/s",
+            "value": 169.69857734564593,
+            "unit": "mgas/s"
+          },
+          {
+            "name": "BenchmarkReexecuteRange/[33000001,33500000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - ms/ggas",
+            "value": 5892.801316555396,
+            "unit": "ms/ggas"
+          },
+          {
+            "name": "BenchmarkReexecuteRange/[33000001,33500000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - block_parse_ms/ggas",
+            "value": 69.7248986473745,
+            "unit": "block_parse_ms/ggas"
+          },
+          {
+            "name": "BenchmarkReexecuteRange/[33000001,33500000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - block_verify_ms/ggas",
+            "value": 3.198976689820857,
+            "unit": "block_verify_ms/ggas"
+          },
+          {
+            "name": "BenchmarkReexecuteRange/[33000001,33500000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - block_accept_ms/ggas",
+            "value": 5817.918183661238,
             "unit": "block_accept_ms/ggas"
           }
         ]
