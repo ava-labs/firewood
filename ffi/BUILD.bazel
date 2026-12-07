@@ -9,6 +9,11 @@ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 load("@rules_cc//cc:defs.bzl", "cc_library")
 load("@rules_rust//rust:defs.bzl", "rust_static_library")
 
+_HASH_MODES = [
+    "ethhash",
+    "firewood",
+]
+
 # crate_universe supplies third-party crates. Workspace crates stay explicit so
 # this target uses the same logger-enabled Firewood stack as cargo build.
 _RUST_FFI_DEPS = [
@@ -80,22 +85,24 @@ go_library(
     deps = _GO_DEPS,
 )
 
-# Keep this target focused on portable FFI binding tests. Replay and
-# reconstruction tests have separate integration requirements.
-go_test(
-    name = "ffi_test",
-    size = "small",
-    srcs = glob(
-        ["*_test.go"],
-        exclude = [
-            "reconstructed_test.go",
-            "replay_test.go",
-        ],
-    ),
+# Match `just ci-test-ffi`: race detection, cgocheck2 (set on the Go SDK in
+# MODULE.bazel), and one run per runtime hash mode.
+[go_test(
+    name = "ffi_%s_test" % mode,
+    srcs = glob(["*_test.go"]),
     embed = [":ffi"],
+    env = {"TEST_FIREWOOD_HASH_MODE": mode},
+    race = "on",
     deps = [
         "@com_github_prometheus_client_model//go",
         "@com_github_stretchr_testify//assert",
         "@com_github_stretchr_testify//require",
+        "@com_github_vmihailenco_msgpack_v5//:msgpack",
+        "@org_golang_x_sync//errgroup",
     ],
+) for mode in _HASH_MODES]
+
+test_suite(
+    name = "ffi_test",
+    tests = [":ffi_%s_test" % mode for mode in _HASH_MODES],
 )

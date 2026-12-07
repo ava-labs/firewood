@@ -107,35 +107,12 @@ To trigger this build, [attach-static-libs](../.github/workflows/attach-static-l
 
 ### Bazel Source Builds
 
-Use Bazel targets when a consumer must build Firewood from source. This flow does
-not change ordinary Go builds. They continue to use the published FFI module and
-its pre-built static libraries.
-
-[`ffi/BUILD.bazel`](BUILD.bazel) exports `//ffi:ffi`, with import path
-`github.com/ava-labs/firewood-go/ffi`.
-
-[`MODULE.bazel`](../MODULE.bazel) declares Firewood's module dependencies and
-Rust toolchain. A Bazel consumer must add a `firewood` module dependency and a
-`git_override` that points to a fetchable Firewood commit. The consumer's root
-module must register the Rust toolchain configured in `MODULE.bazel`. A dependency
-module cannot select a toolchain for the root build.
-
-Keep the Go import path and the `go.mod` dependency unchanged. In Bazel
-`BUILD.bazel` files, make Go targets that import the FFI depend on
-`@firewood//ffi:ffi`.
-
-After you change Cargo dependencies or Bazel module dependencies, run:
-
-```sh
-just update-bazel-metadata
-just ci-check-bazel-metadata
-just ci-check-bazel-toolchain
-just ci-bazel-ffi
-```
-
-`update-bazel-metadata` updates `MODULE.bazel.lock`. The check commands verify
-that metadata is current, that the Cargo and Bazel Rust settings match, and that
-the FFI builds and tests pass.
+Bazel consumers that need to build Firewood from source can depend on
+`@firewood//ffi:ffi`, which keeps the import path
+`github.com/ava-labs/firewood-go/ffi`. Ordinary Go builds are unaffected and
+continue to use the published module. See [Bazel Build of the Go FFI](bazel.md)
+for consumer setup, validation commands, and how the Bazel build compares with
+the Cargo build.
 
 ### Hash Mode
 

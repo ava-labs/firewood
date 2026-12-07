@@ -204,9 +204,12 @@ jobs:
       - name: Check `go generate` for changes
         run: ./scripts/run-just.sh ci-check-go-generate
 
-  # Build and test ffi with bazel
+  # Build and test ffi with bazel on the same platforms as the `ffi` job.
   bazel-ffi:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-26]
     steps:
       - uses: actions/checkout@v6
       - uses: taiki-e/install-action@67729d5c413db75907f0ad1e39bb04b9c868ff60 # v2.85.7
@@ -233,6 +236,9 @@ jobs:
             os: macos-26
           - hash-mode: ethhash
             profile-key: debug-no-features
+          - hash-mode: ethhash
+            profile-key: debug-no-features
+            os: macos-26
     env:
       RUSTUP_TOOLCHAIN: stable
     steps:
