@@ -1637,16 +1637,21 @@ fn collect_within_budget<T, E>(
     let max_items = limit.map_or(usize::MAX, NonZeroUsize::get);
     let mut items = Vec::new();
     let mut bytes = 0usize;
-    while items.len() < max_items
-        && let Some(item) = iter.next_if(|next| {
-            next.as_ref().map_or(true, |item| {
-                items.is_empty() || bytes.saturating_add(size(item)) <= budget
-            })
-        })
-    {
-        let item = item?;
-        bytes = bytes.saturating_add(size(&item));
-        items.push(item);
+    while items.len() < max_items {
+        let item_size = match iter.peek() {
+            None => break,
+            Some(Err(_)) => 0,
+            Some(Ok(item)) => {
+                let item_size = size(item);
+                if !items.is_empty() && bytes.saturating_add(item_size) > budget {
+                    break;
+                }
+                item_size
+            }
+        };
+        let Some(item) = iter.next() else { break };
+        items.push(item?);
+        bytes = bytes.saturating_add(item_size);
     }
     Ok(items.into())
 }
