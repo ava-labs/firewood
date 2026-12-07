@@ -9,6 +9,7 @@
 use firewood_macros::hash_mode;
 use firewood_storage::HashMode;
 use firewood_storage::U4;
+use test_case::test_case;
 
 use super::verify_range_proof;
 use super::*;
@@ -3004,6 +3005,146 @@ fn test_verification_context_reports_truncated_right_edge<H: HashMode>() {
     assert_eq!(ctx.right_edge_key(), Some(b"\x10".as_slice()));
 }
 
+/// Rebuilds a range proof from its parts so a test can alter one of them.
+fn rebuild_range_proof<H: HashMode>(
+    start: &[ProofNode],
+    end: Vec<ProofNode>,
+    key_values: KeyValuePairs,
+) -> crate::api::FrozenRangeProof {
+    RangeProof::new(
+        crate::Proof::<Box<[ProofNode]>>::new(start.into()),
+        crate::Proof::<Box<[ProofNode]>>::new(end.into_boxed_slice()),
+        key_values.into_boxed_slice(),
+        H::ALGORITHM,
+    )
+}
+
+/// A range proof whose end-proof terminal lies past the last key-value pair is
+/// anchored on the right by hash reconstruction, and the right-edge walk is
+/// skipped. The end proof's nodes must still pass the shape checks. Here the
+/// terminal, the leaf for `0x10 0x50`, is moved two nibbles deeper, which adds
+/// two to its parent-prefix length, and `0x10 0x50` is dropped from the
+/// key-value pairs. Accepting the proof would prove `0x10 0x50` absent from a
+/// range that contains it. The position check runs before any hashing,
+/// so the expected error is the same under both schemes.
+#[hash_mode]
+#[test]
+fn test_relabelled_out_of_range_terminal_rejected<H: HashMode>() {
+    let items: &[(&[u8], &[u8])] = &[(b"\x05", b"a"), (b"\x10\x50", b"z")];
+    let merkle = init_merkle::<H, _, _, _>(items.iter().copied());
+    let root_hash = merkle.nodestore().root_hash().unwrap();
+    let first = Some(b"\x05".as_slice());
+    let last = Some(b"\x10\x60".as_slice());
+    let honest = merkle.range_proof(first, last, None).unwrap();
+
+    let mut end = honest.end_proof().as_ref().to_vec();
+    let terminal = end.last_mut().unwrap();
+    let parent_prefix_len = terminal.partial_len;
+    let mut key: Vec<PathComponent> = terminal.key.iter().copied().collect();
+    key.splice(
+        parent_prefix_len..parent_prefix_len,
+        [
+            PathComponent::try_new(0xa).unwrap(),
+            PathComponent::try_new(0xb).unwrap(),
+        ],
+    );
+    terminal.key = key.into_iter().collect();
+    terminal.partial_len = parent_prefix_len.saturating_add(2);
+    let key_values: KeyValuePairs = honest
+        .key_values()
+        .iter()
+        .filter(|(k, _)| k.as_ref() != b"\x10\x50")
+        .map(|(k, v)| (k.as_ref().into(), v.as_ref().into()))
+        .collect();
+    let forged = rebuild_range_proof::<H>(honest.start_proof().as_ref(), end, key_values);
+
+    let result = verify_range_proof(first, last, &root_hash, H::ALGORITHM, &forged);
+    assert!(
+        matches!(
+            result,
+            Err(crate::api::Error::ProofError(
+                ProofError::UnexpectedParentPrefixLength
+            ))
+        ),
+        "relabelled out-of-range terminal must be rejected, got: {result:?}"
+    );
+}
+
+/// An end proof whose terminal lies past the last pair, with an empty value
+/// placed on its root branch, which has none. Under the Ethereum scheme an empty
+/// value hashes the same as no value, so only the shape check can refuse it.
+#[hash_mode]
+#[test]
+fn test_empty_value_in_out_of_range_end_proof_rejected<H: HashMode>() {
+    let items: &[(&[u8], &[u8])] = &[(b"\x05", b"a"), (b"\x10\x50", b"z")];
+    let merkle = init_merkle::<H, _, _, _>(items.iter().copied());
+    let root_hash = merkle.nodestore().root_hash().unwrap();
+    let first = Some(b"\x05".as_slice());
+    let last = Some(b"\x10\x30".as_slice());
+    let honest = merkle.range_proof(first, last, None).unwrap();
+
+    let mut end = honest.end_proof().as_ref().to_vec();
+    let root = end.first_mut().unwrap();
+    assert!(root.value_digest.is_none());
+    root.value_digest = Some(ValueDigest::Value(Box::default()));
+    let key_values: KeyValuePairs = honest
+        .key_values()
+        .iter()
+        .map(|(k, v)| (k.as_ref().into(), v.as_ref().into()))
+        .collect();
+    let forged = rebuild_range_proof::<H>(honest.start_proof().as_ref(), end, key_values);
+
+    let result = verify_range_proof(first, last, &root_hash, H::ALGORITHM, &forged);
+    if H::ALGORITHM.is_ethereum() {
+        assert!(
+            matches!(
+                result,
+                Err(crate::api::Error::ProofError(ProofError::EmptyValue))
+            ),
+            "empty value in the end proof must be rejected, got: {result:?}"
+        );
+    } else {
+        assert!(
+            result.is_err(),
+            "the value changes the root hash under merkledb, got: {result:?}"
+        );
+    }
+}
+
+/// With no end key and no key-value pairs, nothing walks the end proof. Under
+/// the Ethereum scheme, the shape check rejects an empty value there.
+#[test]
+fn test_empty_value_in_end_proof_without_end_key_rejected_ethhash() {
+    let items: &[(&[u8], &[u8])] = &[(b"\x05", b"a"), (b"\x10\x50", b"y"), (b"\x10\x60", b"z")];
+    let merkle = init_merkle::<EthHash, _, _, _>(items.iter().copied());
+    let root_hash = merkle.nodestore().root_hash().unwrap();
+    let first = Some(b"\x20".as_slice());
+    let honest = merkle.range_proof(first, None, None).unwrap();
+    assert_eq!(honest.key_values(), []);
+
+    // A proof of `0x10 0x60` holds the value-less branch at `0x10`.
+    let mut end = merkle.prove(b"\x10\x60").unwrap().as_ref().to_vec();
+    let branch = end.iter_mut().find(|node| node.key.len() == 2).unwrap();
+    assert!(branch.value_digest.is_none());
+    branch.value_digest = Some(ValueDigest::Value(Box::default()));
+    let forged = rebuild_range_proof::<EthHash>(honest.start_proof().as_ref(), end, Vec::new());
+
+    let result = verify_range_proof(
+        first,
+        None::<&[u8]>,
+        &root_hash,
+        EthHash::ALGORITHM,
+        &forged,
+    );
+    assert!(
+        matches!(
+            result,
+            Err(crate::api::Error::ProofError(ProofError::EmptyValue))
+        ),
+        "empty value in the end proof must be rejected, got: {result:?}"
+    );
+}
+
 /// Simulates a syncer that fetches one key per range proof, starting from no
 /// start key and resuming wherever [`find_next_key_after_range_proof`] says,
 /// and checks that it retrieves every key up to the end bound once, in order.
@@ -3098,6 +3239,61 @@ fn test_max_bounded_depth_survives_default_stack<H: HashMode>() {
         )
         .unwrap();
     });
+}
+
+/// Paging past the byte budget fetches every key once, in order.
+#[hash_mode]
+#[test_case(None, None ; "no limit")]
+#[test_case(Some(128), None ; "limit covers every key")]
+#[test_case(None, Some(100) ; "end key")]
+fn test_range_proof_stops_at_byte_budget<H: HashMode>(limit: Option<usize>, end: Option<u8>) {
+    use crate::find_next_key_after_range_proof;
+    use crate::verify_range_proof_structure;
+
+    // 8 MiB of values (128 of 64 KiB), more than one proof body can hold.
+    const KEYS: u8 = 128;
+    // Two proofs cover the range, so a walk that stops advancing fails fast.
+    const MAX_ROUNDS: usize = 4;
+    let limit = limit.and_then(NonZeroUsize::new);
+    let end_key: Option<Box<[u8]>> = end.map(|k| Box::from([k].as_slice()));
+    let merkle = init_merkle::<H, _, _, _>((0..KEYS).map(|k| ([k], vec![k; 64 * 1024])));
+    let root_hash = merkle.nodestore().root_hash().unwrap();
+
+    let mut start_key: Option<Box<[u8]>> = None;
+    let mut fetched: Vec<Box<[u8]>> = Vec::new();
+    let mut rounds = 0usize;
+    loop {
+        rounds = rounds.saturating_add(1);
+        assert!(rounds <= MAX_ROUNDS, "the walk did not converge");
+        let proof = merkle
+            .range_proof(start_key.as_deref(), end_key.as_deref(), limit)
+            .unwrap();
+        proof.write_to_vec(&mut Vec::new()).unwrap();
+        let ctx = verify_range_proof_structure(
+            &proof,
+            root_hash.clone(),
+            start_key.as_deref(),
+            end_key.as_deref(),
+            H::ALGORITHM,
+            limit,
+        )
+        .unwrap();
+        fetched.extend(proof.key_values().iter().map(|(key, _)| key.clone()));
+        start_key = find_next_key_after_range_proof(&proof, &ctx)
+            .unwrap()
+            .map(|(next_start, _)| next_start);
+        if start_key.is_none() {
+            break;
+        }
+    }
+
+    let last = end.unwrap_or(KEYS - 1);
+    let expected: Vec<Box<[u8]>> = (0..=last).map(|k| Box::from([k].as_slice())).collect();
+    assert_eq!(fetched, expected, "keys missing, repeated or out of order");
+    assert!(
+        rounds > 1,
+        "a request for more than the budget must be split"
+    );
 }
 
 /// For every truncated proof over a trie with branch values and mid-byte

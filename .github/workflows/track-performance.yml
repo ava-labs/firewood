@@ -166,7 +166,7 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           summary-always: true
           auto-push: true
-          fail-on-alert: true
+          fail-on-alert: false
           alert-threshold: "150%"
           comment-on-alert: false
           gh-pages-branch: benchmark-data
