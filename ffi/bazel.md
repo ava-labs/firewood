@@ -66,7 +66,7 @@ Linux and macOS:
 ```sh
 just ci-check-bazel-metadata   # MODULE.bazel.lock is current
 just ci-check-bazel-toolchain  # Cargo and Bazel use the same Rust version and edition
-just ci-bazel-ffi              # build //ffi:ffi and run //ffi:ffi_test
+just ci-test-ffi-bazel         # build //ffi:ffi and run //ffi:ffi_test
 ```
 
 ## Conceptual Model
