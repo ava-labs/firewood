@@ -61,6 +61,54 @@ func TestRevisionReconstructReadsAndChains(t *testing.T) {
 	}
 }
 
+// TestRevisionOfProposalReconstructs takes a [Revision] while its root is
+// still a proposal, then reconstructs from it before the proposal commits and
+// again after more commits than [WithRevisions] keeps.
+func TestRevisionOfProposalReconstructs(t *testing.T) {
+	r := require.New(t)
+	const revisions = 2
+	db := newTestDatabase(t, WithRevisions(revisions))
+
+	const (
+		numKeys      = 10
+		baseKeys     = 4
+		proposedKeys = 6
+	)
+	keys, vals, batch := kvForTest(numKeys)
+	_, err := db.Update(batch[:baseKeys])
+	r.NoError(err)
+
+	proposal, err := db.Propose(batch[baseKeys:proposedKeys])
+	r.NoError(err)
+	rev, err := db.Revision(proposal.Root())
+	r.NoError(err)
+	t.Cleanup(func() { r.NoError(rev.Drop()) })
+
+	before, err := rev.Reconstruct(nil)
+	r.NoError(err)
+	t.Cleanup(func() { r.NoError(before.Drop()) })
+	r.Equal(proposal.Root(), before.Root())
+
+	r.NoError(proposal.Commit())
+	for i := proposedKeys; i < numKeys; i++ {
+		_, err := db.Update(batch[i : i+1])
+		r.NoError(err)
+	}
+	after, err := rev.Reconstruct(batch[proposedKeys : proposedKeys+1])
+	r.NoError(err)
+	t.Cleanup(func() { r.NoError(after.Drop()) })
+
+	for i := range keys {
+		got, err := after.Get(keys[i])
+		r.NoError(err)
+		if i <= proposedKeys {
+			r.Equal(vals[i], got, "key %d", i)
+		} else {
+			r.Nil(got, "key %d", i)
+		}
+	}
+}
+
 func BenchmarkReconstructFromRevision(b *testing.B) {
 	r := require.New(b)
 	db := newTestDatabase(b)

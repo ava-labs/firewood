@@ -3047,7 +3047,7 @@ struct ReconstructedResult fwd_reconstruct_on_reconstructed(struct Reconstructed
                                                             BorrowedBatchOps values);
 
 /**
- * Reconstructs a batch of operations on top of a historical revision.
+ * Reconstructs a batch of operations on top of a revision, committed or proposed.
  *
  * # Arguments
  *
@@ -3058,7 +3058,7 @@ struct ReconstructedResult fwd_reconstruct_on_reconstructed(struct Reconstructed
  *
  * - [`ReconstructedResult::NullHandlePointer`] if the provided handle is null.
  * - [`ReconstructedResult::Ok`] if reconstruction succeeded, with a [`ReconstructedHandle`].
- * - [`ReconstructedResult::Err`] if reconstruction failed (e.g., the revision is not historical).
+ * - [`ReconstructedResult::Err`] if reconstruction failed.
  *
  * # Safety
  *

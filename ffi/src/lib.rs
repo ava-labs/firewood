@@ -554,7 +554,7 @@ pub extern "C" fn fwd_propose_on_proposal<'db>(
     result
 }
 
-/// Reconstructs a batch of operations on top of a historical revision.
+/// Reconstructs a batch of operations on top of a revision, committed or proposed.
 ///
 /// # Arguments
 ///
@@ -565,7 +565,7 @@ pub extern "C" fn fwd_propose_on_proposal<'db>(
 ///
 /// - [`ReconstructedResult::NullHandlePointer`] if the provided handle is null.
 /// - [`ReconstructedResult::Ok`] if reconstruction succeeded, with a [`ReconstructedHandle`].
-/// - [`ReconstructedResult::Err`] if reconstruction failed (e.g., the revision is not historical).
+/// - [`ReconstructedResult::Err`] if reconstruction failed.
 ///
 /// # Safety
 ///

@@ -6,7 +6,7 @@ use firewood::api::ArcDynDbView;
 use firewood::api::BoxKeyValueIter;
 use firewood::api::DbView;
 use firewood::api::HashKey;
-use firewood::db::CommittedView;
+use firewood::db::ReconstructibleView;
 use firewood_metrics::MetricsContext;
 
 use crate::CreateIteratorResult;
@@ -18,7 +18,7 @@ use crate::reconstructed::ReconstructedHandle;
 #[derive(Debug)]
 pub struct RevisionHandle<'db> {
     view: ArcDynDbView,
-    historical: Option<CommittedView>,
+    source: ReconstructibleView,
     metrics_context: MetricsContext,
     handle: &'db DatabaseHandle,
 }
@@ -26,14 +26,13 @@ pub struct RevisionHandle<'db> {
 impl<'db> RevisionHandle<'db> {
     /// Creates a new revision handle for the provided database view.
     pub(crate) fn new(
-        view: ArcDynDbView,
-        historical: Option<CommittedView>,
+        source: ReconstructibleView,
         metrics_context: MetricsContext,
         handle: &'db DatabaseHandle,
     ) -> RevisionHandle<'db> {
         RevisionHandle {
-            view,
-            historical,
+            view: source.view(),
+            source,
             metrics_context,
             handle,
         }
@@ -54,7 +53,7 @@ impl<'db> RevisionHandle<'db> {
         ))
     }
 
-    /// Reconstruct this historical revision with a batch of operations.
+    /// Reconstruct this revision with a batch of operations.
     ///
     /// # Errors
     ///
@@ -63,12 +62,7 @@ impl<'db> RevisionHandle<'db> {
         &self,
         values: impl api::IntoBatchIter,
     ) -> Result<ReconstructedHandle<'db>, api::Error> {
-        let Some(historical) = self.historical.as_ref() else {
-            return Err(api::Error::FeatureNotSupported(
-                "reconstruct requires a historical (committed) revision handle".to_owned(),
-            ));
-        };
-        let reconstructed = self.handle.reconstruct_from_view(historical, values)?;
+        let reconstructed = self.handle.reconstruct_from_view(&self.source, values)?;
         Ok(ReconstructedHandle::new(reconstructed, self.handle))
     }
 }

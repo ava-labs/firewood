@@ -12,8 +12,8 @@ use firewood::api::FrozenChangeProof;
 use firewood::api::HashKey;
 use firewood::api::IntoBatchIter;
 use firewood::api::KeyType;
-use firewood::db::CommittedView;
 use firewood::db::DbConfig;
+use firewood::db::ReconstructibleView;
 use firewood::manager::RevisionManagerConfig;
 use firewood::open;
 use firewood_metrics::MetricsContext;
@@ -254,24 +254,21 @@ impl DatabaseHandle {
     /// root hash, for example when the revision does not exist or an I/O error occurs while
     /// accessing the database.
     pub fn get_revision(&self, root: HashKey) -> Result<GetRevisionResult<'_>, api::Error> {
-        let view = self.db.view(root.clone())?;
-        // The opaque committed parent is `None` when `root` names a proposal
-        // rather than a committed revision (see [`DynDb::committed_view`]).
-        let historical = self.db.committed_view(root.clone())?;
+        let source = self.db.reconstructible_view(root.clone())?;
         Ok(GetRevisionResult {
-            handle: RevisionHandle::new(view, historical, self.metrics_context.clone(), self),
+            handle: RevisionHandle::new(source, self.metrics_context.clone(), self),
             root_hash: root,
         })
     }
 
-    /// Reconstructs a view on top of an existing historical revision.
+    /// Reconstructs a view on top of an existing revision or proposal.
     ///
     /// # Errors
     ///
     /// Returns an error if reconstruction fails.
     pub fn reconstruct_from_view<'db>(
         &'db self,
-        parent: &CommittedView,
+        parent: &ReconstructibleView,
         batch: impl IntoBatchIter,
     ) -> Result<firewood::db::ReconstructedView<'db>, api::Error> {
         let ops = crate::proposal::collect_owned_batch(batch)?;

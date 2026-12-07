@@ -104,8 +104,10 @@ func (r *Revision) Iter(key []byte) (*Iterator, error) {
 	return getIteratorFromIteratorResult(itResult, r.lease.registry)
 }
 
-// Reconstruct applies a batch of operations on top of this historical revision,
-// returning a [Reconstructed] view.
+// Reconstruct applies a batch of operations on top of this revision, returning
+// a [Reconstructed] view. This works whether the revision was opened on a
+// committed root or on a proposal's root, and whether or not that proposal has
+// since been committed.
 //
 // The returned view is not committed to the database and is not visible via
 // [Database.Revision] or [Database.Root].

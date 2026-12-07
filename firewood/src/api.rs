@@ -578,15 +578,17 @@ where
     }
 }
 
-/// A shareable committed revision that can start a reconstruction chain.
+/// A shareable committed revision or proposal that can start a reconstruction
+/// chain.
 ///
 /// This is the erased capability behind
-/// [`CommittedView`](crate::db::CommittedView): the blanket impl in `db.rs`
-/// covers the committed nodestore of every hash mode, so reconstruction works
-/// regardless of the mode the database was opened with.
-pub(crate) trait DynCommittedRevision: DynDbView {
-    /// Start a reconstruction chain from this committed revision by applying
-    /// `batch`, producing an erased reconstructed state.
+/// [`ReconstructibleView`](crate::db::ReconstructibleView): the blanket impls
+/// in `db.rs` cover the committed and proposal nodestores of every hash mode,
+/// so reconstruction works regardless of the mode the database was opened
+/// with.
+pub(crate) trait DynReconstructionSource: DynDbView {
+    /// Start a reconstruction chain from this revision by applying `batch`,
+    /// producing an erased reconstructed state.
     fn begin_reconstruction(
         self: Arc<Self>,
         batch: OwnedBatch,
@@ -597,7 +599,7 @@ pub(crate) trait DynCommittedRevision: DynDbView {
 ///
 /// This is the erased capability behind
 /// [`ReconstructedView`](crate::db::ReconstructedView); like
-/// [`DynCommittedRevision`], its blanket impl in `db.rs` covers every hash
+/// [`DynReconstructionSource`], its blanket impl in `db.rs` covers every hash
 /// mode.
 pub(crate) trait DynReconstructed: DynDbView {
     /// Continue the reconstruction chain by applying `batch` on top of this
@@ -608,8 +610,9 @@ pub(crate) trait DynReconstructed: DynDbView {
     fn reconstruct_next(self: Arc<Self>, batch: OwnedBatch) -> Result<ArcDynReconstructed, Error>;
 }
 
-/// A shareable, erased committed revision usable as a reconstruction parent.
-pub(crate) type ArcDynCommittedRevision = Arc<dyn DynCommittedRevision>;
+/// A shareable, erased committed revision or proposal usable as a
+/// reconstruction parent.
+pub(crate) type ArcDynReconstructionSource = Arc<dyn DynReconstructionSource>;
 
 /// A shareable, erased reconstructed state.
 pub(crate) type ArcDynReconstructed = Arc<dyn DynReconstructed>;
@@ -774,7 +777,7 @@ pub trait DynDb: Debug + Send + Sync + 'static {
     #[expect(clippy::missing_errors_doc)]
     fn reconstruct_from_view(
         &self,
-        parent: &crate::db::CommittedView,
+        parent: &crate::db::ReconstructibleView,
         batch: OwnedBatch,
     ) -> Result<crate::db::ReconstructedView<'_>, Error>;
 
@@ -788,12 +791,10 @@ pub trait DynDb: Debug + Send + Sync + 'static {
     ) -> Result<crate::db::ReconstructedView<'db>, Error>;
 
     /// Object-safe version of
-    /// [`Db::committed_view`](crate::db::Db::committed_view).
-    ///
-    /// Returns `Ok(None)` when `hash` names a proposal rather than a committed
-    /// revision.
+    /// [`Db::reconstructible_view`](crate::db::Db::reconstructible_view).
     #[expect(clippy::missing_errors_doc)]
-    fn committed_view(&self, hash: TrieHash) -> Result<Option<crate::db::CommittedView>, Error>;
+    fn reconstructible_view(&self, hash: TrieHash)
+    -> Result<crate::db::ReconstructibleView, Error>;
 
     /// Object-safe version of [`Db::close`](crate::db::Db::close), consuming
     /// the box instead of `self` by value.
