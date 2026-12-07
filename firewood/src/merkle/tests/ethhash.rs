@@ -522,26 +522,25 @@ fn test_short_storage_keys_hash_like_ethereum(storage_entries: &[(&[u8], &[u8])]
 #[test_case(0x11; "accounts split on the last nibble")]
 #[test_case(0x20; "accounts split on the second to last nibble")]
 fn test_account_with_storage_under_a_branch_hashes_like_ethereum(other_last_byte: u8) {
-    let with_storage = [0x10u8; 32];
-    let mut without_storage = [0x10u8; 32];
-    without_storage[31] = other_last_byte;
+    let account_with_storage = [0x10u8; 32];
+    let mut account_without_storage = account_with_storage;
+    account_without_storage[31] = other_last_byte;
 
-    let slot = [0x01u8; 32];
+    let slot_key = [0x01u8; 32];
     let slot_value = rlp_encode_storage(&[0x02; 32]);
     let storage_root =
-        KeccakHasher::trie_root([(slot.as_slice(), slot_value.as_slice())]).to_fixed_bytes();
+        KeccakHasher::trie_root([(slot_key.as_slice(), slot_value.as_slice())]).to_fixed_bytes();
 
-    let dummy_storage_root = [0u8; 32];
+    let nonce = 1;
+    let balance = 10;
+    let code_hash = empty_code_hash();
+    let placeholder_storage_root = [0u8; 32];
+    let account_value = rlp_encode_account(nonce, balance, &placeholder_storage_root, &code_hash);
+
     let merkle = init_merkle([
-        (
-            with_storage.to_vec(),
-            rlp_encode_account(1, 10, &dummy_storage_root, &empty_code_hash()).to_vec(),
-        ),
-        ([with_storage, slot].concat(), slot_value.clone()),
-        (
-            without_storage.to_vec(),
-            rlp_encode_account(2, 20, &dummy_storage_root, &empty_code_hash()).to_vec(),
-        ),
+        (account_with_storage.to_vec(), account_value.to_vec()),
+        ([account_with_storage, slot_key].concat(), slot_value),
+        (account_without_storage.to_vec(), account_value.to_vec()),
     ]);
     let root_hash = merkle
         .nodestore()
@@ -550,16 +549,17 @@ fn test_account_with_storage_under_a_branch_hashes_like_ethereum(other_last_byte
 
     let eth_root: TrieHash = KeccakHasher::trie_root([
         (
-            with_storage,
-            rlp_encode_account(1, 10, &storage_root, &empty_code_hash()),
+            account_with_storage,
+            rlp_encode_account(nonce, balance, &storage_root, &code_hash),
         ),
         (
-            without_storage,
-            rlp_encode_account(2, 20, &empty_trie_root(), &empty_code_hash()),
+            account_without_storage,
+            rlp_encode_account(nonce, balance, &empty_trie_root(), &code_hash),
         ),
     ])
     .to_fixed_bytes()
     .into();
+
     assert_eq!(root_hash, eth_root);
 }
 

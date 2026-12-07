@@ -421,14 +421,18 @@ mod tests {
         // The root of the trie holding keys 0x01 and 0x02 is an extension
         // over a branch with two inline leaves. The expected bytes are geth's
         // encoding, which embeds the 22 byte branch list as is.
+        // RLP header of a list with a two byte payload.
+        const TWO_BYTE_LIST: u8 = 0xc2;
+        // Compact encoding of an empty leaf path.
+        const EMPTY_LEAF_PATH: u8 = 0x20;
         let mut children = DenseChildren::new();
         children.insert(
             PathComponent::ALL[1].0,
-            HashType::Rlp(smallvec![0xc2, 0x20, 0x01]),
+            HashType::Rlp(smallvec![TWO_BYTE_LIST, EMPTY_LEAF_PATH, 0x01]),
         );
         children.insert(
             PathComponent::ALL[2].0,
-            HashType::Rlp(smallvec![0xc2, 0x20, 0x02]),
+            HashType::Rlp(smallvec![TWO_BYTE_LIST, EMPTY_LEAF_PATH, 0x02]),
         );
         let node = ProofNode {
             key: pathbuf_from_nibbles(&[0]),
