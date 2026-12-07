@@ -28,7 +28,7 @@ jobs:
       - docs
       - ffi
       - firewood-ffi-compatibility-tests
-      - bazel-ffi
+      - ffi-bazel
     runs-on: ubuntu-latest
     steps:
       - name: Fail unless all required jobs succeeded
@@ -205,7 +205,7 @@ jobs:
         run: ./scripts/run-just.sh ci-check-go-generate
 
   # Build and test ffi with bazel on the same platforms as the `ffi` job.
-  bazel-ffi:
+  ffi-bazel:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
@@ -221,7 +221,7 @@ jobs:
       - name: Check Cargo and Bazel Rust toolchains
         run: ./scripts/run-just.sh ci-check-bazel-toolchain
       - name: Build and test Bazel FFI
-        run: ./scripts/run-just.sh ci-bazel-ffi
+        run: ./scripts/run-just.sh ci-test-ffi-bazel
 
   ffi:
     needs: [build, ffi-check-go-generate]

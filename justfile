@@ -84,7 +84,7 @@ ci-check-bazel-toolchain:
     ./scripts/check-bazel-toolchain.sh
 
 # Build and test the Bazel FFI.
-ci-bazel-ffi:
+ci-test-ffi-bazel:
     ./scripts/run-bazel.sh build //ffi:ffi
     ./scripts/run-bazel.sh test //ffi:ffi_test
 
@@ -160,7 +160,7 @@ test:
     ./scripts/run-just.sh ci-test-ffi firewood
     ./scripts/run-just.sh ci-test-ffi ethhash
     ./scripts/run-just.sh ci-test-ffi-compat
-    ./scripts/run-just.sh ci-bazel-ffi
+    ./scripts/run-just.sh ci-test-ffi-bazel
 
 # Run every macOS-compatible pre-push check, with linting first.
 prepush: lint test
