@@ -59,7 +59,12 @@ use_repo(crate, "firewood_crates")
 # Derive the Go SDK and external repositories from the FFI module so Bazel and
 # ordinary Go builds resolve the same direct dependencies.
 go_sdk = use_extension("@io_bazel_rules_go//go:extensions.bzl", "go_sdk")
-go_sdk.from_file(go_mod = "//ffi:go.mod")
+go_sdk.from_file(
+    # Firewood's FFI tests require complete cgo pointer checks. A consumer's
+    # root-module Go SDK takes precedence, so this does not affect consumers.
+    experiments = ["cgocheck2"],
+    go_mod = "//ffi:go.mod",
+)
 
 go_deps = use_extension("@bazel_gazelle//:extensions.bzl", "go_deps")
 go_deps.from_file(go_mod = "//ffi:go.mod")
