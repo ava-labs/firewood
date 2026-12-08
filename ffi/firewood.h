@@ -723,14 +723,16 @@ typedef struct CreateChangeProofArgs {
   struct Maybe_BorrowedBytes start_key;
   /**
    * The end key of the range to create the proof for. If `None`, the range
-   * ends at the end of the keyspace or until `max_length` items have been
-   * included in the proof.
+   * ends at the end of the keyspace or where the proof stops early (see
+   * `max_length`).
    */
   struct Maybe_BorrowedBytes end_key;
   /**
    * The maximum number of key/value pairs to include in the proof. If the
    * range contains more items than this, the proof will be truncated. If
-   * `0`, there is no limit.
+   * `0`, the caller sets no count limit. The proof can stop earlier at
+   * [`firewood::api::PROOF_GENERATION_BUDGET`] bytes or
+   * [`firewood::api::MAX_PROOF_ITEMS`] entries.
    */
   uint32_t max_length;
 } CreateChangeProofArgs;
@@ -818,8 +820,7 @@ typedef struct CreateRangeProofArgs {
   struct Maybe_BorrowedBytes start_key;
   /**
    * The end key of the range to prove. If `None`, the range ends at the end
-   * of the keyspace or until `max_length` items have been included in
-   * the proof.
+   * of the keyspace or where the proof stops early (see `max_length`).
    *
    * If provided, end key is inclusive if not truncated. Otherwise, the end
    * key will be the final key in the returned key-value pairs.
@@ -828,7 +829,9 @@ typedef struct CreateRangeProofArgs {
   /**
    * The maximum number of key/value pairs to include in the proof. If the
    * range contains more items than this, the proof will be truncated. If
-   * `0`, there is no limit.
+   * `0`, the caller sets no count limit. The proof can stop earlier at
+   * [`firewood::api::PROOF_GENERATION_BUDGET`] bytes or
+   * [`firewood::api::MAX_PROOF_ITEMS`] entries.
    */
   uint32_t max_length;
 } CreateRangeProofArgs;
@@ -2985,7 +2988,7 @@ struct NextKeyRangeResult fwd_range_proof_find_next_key(struct RangeProofContext
  *
  * - [`ValueResult::NullHandlePointer`] if the caller provided a null pointer.
  * - [`ValueResult::Some`] containing the serialized bytes if successful.
- * - [`ValueResult::Err`] containing an error message if serialization panicked.
+ * - [`ValueResult::Err`] containing an error message if serialization failed.
  */
 struct ValueResult fwd_range_proof_to_bytes(const struct RangeProofContext *proof);
 
