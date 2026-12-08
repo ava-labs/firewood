@@ -123,14 +123,11 @@ expected=$(sort <<'LINES'
 +host rlib syn@3.0.10 feature=visit
 +target rlib jiff_core@0.1.5 feature=default
 +target rlib jiff_core@0.1.5 feature=tz-fat
-+target rlib either@1.19.0 feature=std
-+target rlib either@1.19.0 feature=use_std
 LINES
 )
 # Causes, in the order listed: cbindgen (built only by Cargo, for ffi/build.rs);
 # proc macros crate_universe adds although Cargo never builds them
-# (wasm-bindgen-macro, jiff-static); one feature set per crate for both the
-# library and proc macros (either).
+# (wasm-bindgen-macro, jiff-static).
 
 diff -u "$tmp/cargo.txt" "$tmp/bazel.txt" | grep -E '^[-+][^-+]' | sort >"$tmp/actual" || true
 

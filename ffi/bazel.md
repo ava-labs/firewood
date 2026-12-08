@@ -221,7 +221,6 @@ does.
 | `syn` 2 | Bazel does not enable `fold` | Cargo builds `cbindgen` for `ffi/build.rs`, and `cbindgen` enables `fold` on the `syn` that Firewood's proc macros also use. Bazel does not run `ffi/build.rs`. | Build tools only; `fold` adds functions. |
 | `syn` 3 | Bazel adds `visit` | crate_universe adds every proc macro that `cargo metadata` lists, even ones that Cargo never builds for the platform. One of them, `wasm-bindgen-macro`, is for WebAssembly only and enables `visit`. | Build tools only; `visit` adds functions. |
 | `jiff-core` | Bazel adds `default`, `tz-fat` | The same proc-macro behavior: `jiff` declares `jiff-static` under `cfg(any())`, which is never true, and `jiff-static` enables the defaults of `jiff-core`. | Unused code. `tz-fat` changes how `jiff` reads time zone files, but the FFI uses `jiff` only through `env_logger`, which writes UTC timestamps and reads no time zone files. |
-| `either` | Bazel adds `std`, `use_std` | Cargo builds `either` twice: without features for the library (through `rayon`), and with `std` for the `aquamarine` proc macro. crate_universe gives a crate one set of features per platform, so when the build machine is also the target, the library copy gets the proc macro's features. | Adds standard trait implementations (`Error`, `io::Read`, `io::Write`); existing behavior does not change. |
 
 The builds also differ in these ways, which the equivalence check does not
 cover:
@@ -318,9 +317,7 @@ cover:
     difference does not occur; remove that difference from the list.
     [rules_rust#4456](https://github.com/bazelbuild/rules_rust/issues/4456)
     resolves features with Cargo's own resolver and should remove the `syn` 3
-    and `jiff-core` differences. It should not remove the `either` difference,
-    because its own `host_target_feature_split` test keeps one set of
-    features.
+    and `jiff-core` differences.
   - If `skip_cargo_lockfile_overwrite` works with `crate.from_specs`, set it,
     point crate_universe at `Cargo.lock`, and delete `Cargo.bazel.lock`.
   - If `just ci-check-bazel-metadata` reports a change to `Cargo.bazel.lock`,
