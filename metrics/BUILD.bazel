@@ -3,8 +3,8 @@
 # The FFI enables logger, so metrics must enable its matching optional log
 # dependency too.
 
-load("@firewood_crates//:defs.bzl", "all_crate_deps")
 load("@rules_rust//rust:defs.bzl", "rust_library")
+load("//:ffi_crate_deps.bzl", "CRATE_DEPS")
 
 rust_library(
     name = "firewood-metrics",
@@ -14,7 +14,5 @@ rust_library(
     edition = "2024",
     # Metrics is an implementation dependency of Firewood and storage.
     visibility = ["//:__subpackages__"],
-    deps = all_crate_deps(package_name = "metrics") + [
-        "@firewood_crates//:log",
-    ],
+    deps = CRATE_DEPS["metrics"]["deps"],
 )

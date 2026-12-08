@@ -1,5 +1,2 @@
-# crate_universe reads the workspace manifest and lockfile through these labels.
-exports_files([
-    "Cargo.lock",
-    "Cargo.toml",
-])
+# crate_universe reads the FFI's copy of Cargo.lock through this label.
+exports_files(["Cargo.bazel.lock"])

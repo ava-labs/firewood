@@ -4,31 +4,23 @@
 # the Rust static library, C linker requirements, and published Go import path
 # stay in one reviewed definition.
 
-load("@firewood_crates//:defs.bzl", "all_crate_deps")
 load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 load("@rules_cc//cc:defs.bzl", "cc_library")
 load("@rules_rust//rust:defs.bzl", "rust_static_library")
+load("//:ffi_crate_deps.bzl", "CRATE_DEPS")
 
 _HASH_MODES = [
     "ethhash",
     "firewood",
 ]
 
-# crate_universe supplies third-party crates. Workspace crates stay explicit so
-# this target uses the same logger-enabled Firewood stack as cargo build.
+# Third-party dependencies come from Cargo's build plan; see ffi/bazel.md,
+# "Third-Party Crates".
 _RUST_FFI_DEPS = [
     "//firewood:firewood",
     "//metrics:firewood-metrics",
     "//storage:firewood-storage",
-] + all_crate_deps(package_name = "ffi") + [
-    "@firewood_crates//:env_logger",
-    "@firewood_crates//:log",
-] + select({
-    # jemalloc is available only on the Unix targets supported by the FFI.
-    "@platforms//os:linux": ["@firewood_crates//:tikv-jemallocator"],
-    "@platforms//os:macos": ["@firewood_crates//:tikv-jemallocator"],
-    "//conditions:default": [],
-})
+] + CRATE_DEPS["ffi"]["deps"]
 
 # The Rust static library leaves these system libraries for the final CGO link.
 _PLATFORM_LINKOPTS = select({
@@ -59,6 +51,8 @@ rust_static_library(
     srcs = glob(["src/**/*.rs"]),
     compile_data = ["README.md"],
     crate_features = ["logger"],
+    # Match the Cargo crate name; it appears in log targets and symbol names.
+    crate_name = "firewood_ffi",
     crate_root = "src/lib.rs",
     edition = "2024",
     deps = _RUST_FFI_DEPS,

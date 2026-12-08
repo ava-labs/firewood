@@ -2,8 +2,8 @@
 #
 # Firewood's Rust target consumes this procedural-macro crate during compilation.
 
-load("@firewood_crates//:defs.bzl", "all_crate_deps")
 load("@rules_rust//rust:defs.bzl", "rust_proc_macro")
+load("//:ffi_crate_deps.bzl", "CRATE_DEPS")
 
 rust_proc_macro(
     name = "firewood-macros",
@@ -12,5 +12,5 @@ rust_proc_macro(
     edition = "2024",
     # The macro is internal to Firewood's Bazel targets.
     visibility = ["//:__subpackages__"],
-    deps = all_crate_deps(package_name = "firewood-macros"),
+    deps = CRATE_DEPS["firewood-macros"]["deps"],
 )
