@@ -10,6 +10,7 @@ use std::fmt::Debug;
 use std::fmt::Formatter;
 use std::io::Read;
 
+use crate::AreaIndex;
 use crate::FileIoError;
 use crate::HashType;
 use crate::LeafNode;
@@ -43,6 +44,17 @@ pub(crate) trait ReadSerializable: Read {
 
     /// Reads a fixed amount of bytes from the reader into a vector
     fn read_fixed_len(&mut self, len: usize) -> Result<Vec<u8>, std::io::Error> {
+        // Guard against a corrupt on-disk `len` forcing a huge allocation: no
+        // serialized node can exceed `AreaIndex::MAX_AREA_SIZE`.
+        if len as u64 > AreaIndex::MAX_AREA_SIZE {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "length {len} exceeds the maximum area size of {} bytes",
+                    AreaIndex::MAX_AREA_SIZE
+                ),
+            ));
+        }
         let mut buf = Vec::with_capacity(len);
         self.take(len as u64).read_to_end(&mut buf)?;
         if buf.len() != len {
@@ -330,5 +342,52 @@ impl Drop for BranchNode {
                 }
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use firewood_macros::hash_mode;
+    use integer_encoding::VarInt;
+
+    use crate::EthHash;
+    use crate::HashMode;
+    use crate::MerkleDbHash;
+    use crate::Node;
+    use crate::node::BranchFirstByte;
+    use crate::node::LEAF_PARTIAL_PATH_LEN_OVERFLOW;
+    use crate::node::LeafFirstByte;
+
+    /// A length larger than any area can hold; allocating it up front aborts the process.
+    const OVERSIZED_LEN: u64 = 1 << 46;
+
+    #[hash_mode]
+    #[test]
+    fn test_from_reader_rejects_oversized_leaf_value_len<H: HashMode>() {
+        // leaf with an empty partial path, then the value length
+        let mut encoded = vec![LeafFirstByte::new(1, 0).0];
+        encoded.extend_from_slice(&OVERSIZED_LEN.encode_var_vec());
+
+        assert!(Node::from_reader::<H>(&mut std::io::Cursor::new(encoded)).is_err());
+    }
+
+    #[hash_mode]
+    #[test]
+    fn test_from_reader_rejects_oversized_branch_value_len<H: HashMode>() {
+        // branch with a value, no partial path, then the value length
+        let mut encoded = vec![BranchFirstByte::new(1, 1, 0).0];
+        encoded.extend_from_slice(&OVERSIZED_LEN.encode_var_vec());
+
+        assert!(Node::from_reader::<H>(&mut std::io::Cursor::new(encoded)).is_err());
+    }
+
+    #[hash_mode]
+    #[test]
+    fn test_from_reader_rejects_oversized_partial_path_len<H: HashMode>() {
+        // leaf whose partial path length overflows into a varint
+        let mut encoded = vec![LeafFirstByte::new(1, LEAF_PARTIAL_PATH_LEN_OVERFLOW).0];
+        encoded.extend_from_slice(&OVERSIZED_LEN.encode_var_vec());
+
+        assert!(Node::from_reader::<H>(&mut std::io::Cursor::new(encoded)).is_err());
     }
 }
