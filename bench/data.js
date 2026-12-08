@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796713360979,
+  "lastUpdate": 1796714256958,
   "repoUrl": "https://github.com/ava-labs/firewood",
   "entries": {
     "C-Chain Reexecution with Firewood": [
@@ -11420,6 +11420,53 @@ window.BENCHMARK_DATA = {
           {
             "name": "BenchmarkReexecuteRange/[33000001,33500000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - block_accept_ms/ggas",
             "value": 5834.873587126816,
+            "unit": "block_accept_ms/ggas"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "rodrigo",
+            "username": "RodrigoVillar",
+            "email": "77309055+RodrigoVillar@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "262132049a4196cb015e2f4f7e305a7562f8bb09",
+          "message": "ci: bump rust-cache to v2.9.3 (#2468)\n\n## Why this should be merged\n\nSince stable Rust 1.100 (week of 2026-11-09), PR CI wall time went from\n~10.7 to ~17.6 min (#2466). Every Rust job restores a 1–2 GB rust-cache\narchive with `full match: true`, then recompiles nearly every crate\nanyway.\n\nRust 1.100's cargo changed the build-dir layout, and rust-cache v2.9.1\nprunes it wrongly before saving (Swatinem/rust-cache#370, fixed in #371\n/ v2.9.2):\n\n```diff\n target/debug/build/\n-  proc-macro2-1a2b3c4d/    # Rust < 1.100: <pkg>-<hash>\n+  proc-macro2/1a2b3c4d/    # Rust 1.100:   <pkg>/<hash>\n```\n\n```text\nv2.9.1 save-time cleanup, per entry in build/\n  name = strip everything after the last \"-\"    # \"proc-macro2\" -> \"proc-macro\"\n  if name is not a known package\n    delete entry                                 # every archive loses most hyphenated crates\n```\n\nThe broken archives then never get replaced, because the cache key does\nnot depend on the archive's contents:\n\n```text\nrestore  key matches   -> full match: true, archive missing hyphenated crates\nbuild    cargo rebuilds the missing crates and everything depending on them\nsave     key matches   -> \"Cache up-to-date.\", upload skipped\n```\n\n## How this works\n\n- Bumps `Swatinem/rust-cache` in `.github/actions/setup-rust` from\nv2.9.1 to v2.9.3.\n- Updates a `benchmarks.yaml` comment: v2.9.2 widened `SAVE_TARGETS`\nbeyond `{lib, proc-macro}`.\n\nAs a precursor to this PR, I also purged the main branch's `v0-rust-*`\ncaches for the `rust-cache` fix to apply.\n\n## How this was tested\n\nIn CI, I comparing a pre-fix run with this PR's two attempts. Attempt 1\nstarted with no cache (as I pruned the main branch's cache), so the\n`build` and `rust-lint` jobs saved new archives. Attempt 2 restored\nthem.\n\n| | Before\n([47849558366](https://github.com/ava-labs/firewood/actions/runs/47849558366))\n| [Attempt\n1](https://github.com/ava-labs/firewood/actions/runs/47944467540/attempts/1)\n| [Attempt\n2](https://github.com/ava-labs/firewood/actions/runs/47944467540/attempts/2)\n|\n| --- | --- | --- | --- |\n| Cache restore (`build`, `rust-lint`) | full match | none found, saved\n| full match |\n| `build (debug-all-features)` Check + Build | 119s + 231s | 158s + 280s\n| **13s + 43s** |\n| `build` crates compiled / checked | ~all | 592 / 371 | **13 / 5** |\n| `rust-lint (debug-all-features)` Clippy | 184s | 161s | **8s** |\n| `test (debug-all-features)` nextest step | 580s | 231s | 283s |\n| `test` crates compiled | ~all | 9 | 9 |\n| **Workflow wall time** | **17.7 min** | 14.5 min | **9.5 min** |\n\n## Breaking Changes\n\nNone",
+          "timestamp": "2026-12-08T00:08:50Z",
+          "url": "https://github.com/ava-labs/firewood/commit/262132049a4196cb015e2f4f7e305a7562f8bb09"
+        },
+        "date": 1796714255849,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "BenchmarkReexecuteRange/[40000001,41000000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - mgas/s",
+            "value": 159.4884005729184,
+            "unit": "mgas/s"
+          },
+          {
+            "name": "BenchmarkReexecuteRange/[40000001,41000000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - ms/ggas",
+            "value": 6270.048457491415,
+            "unit": "ms/ggas"
+          },
+          {
+            "name": "BenchmarkReexecuteRange/[40000001,41000000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - block_parse_ms/ggas",
+            "value": 109.79880993242887,
+            "unit": "block_parse_ms/ggas"
+          },
+          {
+            "name": "BenchmarkReexecuteRange/[40000001,41000000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - block_verify_ms/ggas",
+            "value": 5.811690897675662,
+            "unit": "block_verify_ms/ggas"
+          },
+          {
+            "name": "BenchmarkReexecuteRange/[40000001,41000000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - block_accept_ms/ggas",
+            "value": 6150.894119411364,
             "unit": "block_accept_ms/ggas"
           }
         ]
