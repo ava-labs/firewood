@@ -8,11 +8,11 @@ CRATE_DEPS = {
         "deps": [
             "@firewood_crates//:env_logger",
             "@firewood_crates//:log",
-            "@firewood_crates//:metrics",
             "@firewood_crates//:metrics-collector-prometheus",
+            "@firewood_crates//:metrics",
             "@firewood_crates//:parking_lot",
-            "@firewood_crates//:tikv-jemallocator",
             "@firewood_crates//:tikv-jemalloc-ctl",
+            "@firewood_crates//:tikv-jemallocator",
         ],
     },
     "firewood": {
@@ -33,7 +33,6 @@ CRATE_DEPS = {
             "@firewood_crates//:zstd",
         ],
         "proc_macro_deps": [
-            "@firewood_crates//:aquamarine",
             "@firewood_crates//:bytemuck_derive",
         ],
     },
@@ -68,8 +67,8 @@ CRATE_DEPS = {
             "@firewood_crates//:indicatif",
             "@firewood_crates//:integer-encoding",
             "@firewood_crates//:log",
-            "@firewood_crates//:lru",
             "@firewood_crates//:lru-mem",
+            "@firewood_crates//:lru",
             "@firewood_crates//:metrics",
             "@firewood_crates//:nonzero_ext",
             "@firewood_crates//:parking_lot",
@@ -82,7 +81,6 @@ CRATE_DEPS = {
             "@firewood_crates//:weak-table",
         ],
         "proc_macro_deps": [
-            "@firewood_crates//:aquamarine",
             "@firewood_crates//:bytemuck_derive",
             "@firewood_crates//:derive-where",
             "@firewood_crates//:enum-as-inner",

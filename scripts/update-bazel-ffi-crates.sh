@@ -17,6 +17,9 @@
 
 set -euo pipefail
 
+# Keep generated dependency ordering independent of the caller's locale.
+export LC_ALL=C
+
 cd "$(dirname "$0")/.."
 
 # The triples in crate.from_specs(supported_platform_triples) in MODULE.bazel.
