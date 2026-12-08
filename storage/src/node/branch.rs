@@ -347,11 +347,8 @@ impl Drop for BranchNode {
 
 #[cfg(test)]
 mod test {
-    use firewood_macros::hash_mode;
     use integer_encoding::VarInt;
 
-    use crate::EthHash;
-    use crate::HashMode;
     use crate::MerkleDbHash;
     use crate::Node;
     use crate::node::BranchFirstByte;
@@ -361,33 +358,30 @@ mod test {
     /// A length larger than any area can hold; allocating it up front aborts the process.
     const OVERSIZED_LEN: u64 = 1 << 46;
 
-    #[hash_mode]
     #[test]
-    fn test_from_reader_rejects_oversized_leaf_value_len<H: HashMode>() {
+    fn test_from_reader_rejects_oversized_leaf_value_len() {
         // leaf with an empty partial path, then the value length
         let mut encoded = vec![LeafFirstByte::new(1, 0).0];
         encoded.extend_from_slice(&OVERSIZED_LEN.encode_var_vec());
 
-        assert!(Node::from_reader::<H>(&mut std::io::Cursor::new(encoded)).is_err());
+        assert!(Node::from_reader::<MerkleDbHash>(&mut std::io::Cursor::new(encoded)).is_err());
     }
 
-    #[hash_mode]
     #[test]
-    fn test_from_reader_rejects_oversized_branch_value_len<H: HashMode>() {
+    fn test_from_reader_rejects_oversized_branch_value_len() {
         // branch with a value, no partial path, then the value length
         let mut encoded = vec![BranchFirstByte::new(1, 1, 0).0];
         encoded.extend_from_slice(&OVERSIZED_LEN.encode_var_vec());
 
-        assert!(Node::from_reader::<H>(&mut std::io::Cursor::new(encoded)).is_err());
+        assert!(Node::from_reader::<MerkleDbHash>(&mut std::io::Cursor::new(encoded)).is_err());
     }
 
-    #[hash_mode]
     #[test]
-    fn test_from_reader_rejects_oversized_partial_path_len<H: HashMode>() {
+    fn test_from_reader_rejects_oversized_partial_path_len() {
         // leaf whose partial path length overflows into a varint
         let mut encoded = vec![LeafFirstByte::new(1, LEAF_PARTIAL_PATH_LEN_OVERFLOW).0];
         encoded.extend_from_slice(&OVERSIZED_LEN.encode_var_vec());
 
-        assert!(Node::from_reader::<H>(&mut std::io::Cursor::new(encoded)).is_err());
+        assert!(Node::from_reader::<MerkleDbHash>(&mut std::io::Cursor::new(encoded)).is_err());
     }
 }
