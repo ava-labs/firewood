@@ -14,6 +14,7 @@ mod triehash;
 
 use std::collections::HashMap;
 use std::fmt::Write;
+use std::sync::Arc;
 
 use firewood_macros::hash_mode;
 use firewood_storage::Committed;
@@ -23,12 +24,11 @@ use firewood_storage::EthHash;
 use firewood_storage::HashMode;
 use firewood_storage::MemStore;
 use firewood_storage::MerkleDbHash;
-use firewood_storage::Mutable;
+use firewood_storage::MutableProposalNodeStore;
 use firewood_storage::NodeHashAlgorithm;
 use firewood_storage::NodeStore;
 use firewood_storage::NodeStoreHeader;
 use firewood_storage::PathComponent;
-use firewood_storage::Propose;
 use firewood_storage::RootReader;
 use firewood_storage::TrieHash;
 use firewood_storage::ValueDigest;
@@ -106,7 +106,7 @@ fn generate_random_kvs(rng: &firewood_storage::SeededRng, n: usize) -> Vec<(Vec<
 }
 
 fn into_committed<H: HashMode>(
-    merkle: Merkle<NodeStore<Arc<ImmutableProposal>, MemStore, H>>,
+    merkle: Merkle<ImmutableProposalNodeStore<MemStore, H>>,
     header: &mut NodeStoreHeader,
 ) -> Merkle<NodeStore<Committed, MemStore, H>> {
     let ns = merkle.into_inner().as_committed();
@@ -273,7 +273,7 @@ fn insert_one<H: HashMode>() {
     merkle.insert(b"abc", Box::new([])).unwrap();
 }
 
-fn create_in_memory_merkle<H: HashMode>() -> Merkle<NodeStore<Mutable<Propose>, MemStore, H>> {
+fn create_in_memory_merkle<H: HashMode>() -> Merkle<MutableProposalNodeStore<MemStore, H>> {
     let memstore = MemStore::new(Vec::new());
 
     let nodestore = NodeStore::new_empty_proposal(memstore.into(), DeletedNodeTracking::Enabled);
@@ -526,7 +526,7 @@ fn remove_prefix_exact<H: HashMode>() {
     }
 }
 
-fn two_byte_all_keys<H: HashMode>() -> Merkle<NodeStore<Mutable<Propose>, MemStore, H>> {
+fn two_byte_all_keys<H: HashMode>() -> Merkle<MutableProposalNodeStore<MemStore, H>> {
     let mut merkle = create_in_memory_merkle::<H>();
     for key_val in u8::MIN..=u8::MAX {
         let key = [key_val, key_val];
@@ -996,13 +996,10 @@ fn test_root_hash_reversed_deletions<H: HashMode>() -> Result<(), FileIoError> {
             (vec![], complete_immutable_merkle),
             |(mut new_hashes, immutable_merkle_before_removal), (k, _)| {
                 let before = immutable_merkle_before_removal.dump_to_string().unwrap();
-                let mut merkle = Merkle::from(
-                    NodeStore::new(immutable_merkle_before_removal.nodestore()).unwrap(),
-                );
+                let mut merkle = immutable_merkle_before_removal.fork().unwrap();
                 merkle.remove(k).unwrap();
-                let immutable_merkle_after_removal: Merkle<
-                    NodeStore<Arc<ImmutableProposal>, _, H>,
-                > = merkle.try_into().unwrap();
+                let immutable_merkle_after_removal: Merkle<ImmutableProposalNodeStore<_, H>> =
+                    merkle.try_into().unwrap();
                 new_hashes.push((
                     immutable_merkle_after_removal.nodestore.root_hash(),
                     k,
@@ -1043,7 +1040,7 @@ fn remove_nonexistent_with_one<H: HashMode>() {
 #[hash_mode]
 #[test]
 fn test_get_branch_from_nibbles_mut<H: HashMode>() {
-    type TestMerkle<H> = Merkle<NodeStore<Mutable<Propose>, MemStore, H>>;
+    type TestMerkle<H> = Merkle<MutableProposalNodeStore<MemStore, H>>;
     let mut merkle = create_in_memory_merkle::<H>();
     merkle.insert(b"\xab", Box::from([1])).unwrap();
     merkle.insert(b"\xac", Box::from([2])).unwrap();
@@ -1137,4 +1134,79 @@ fn test_in_memory_ops_far_beyond_the_bound_survive_a_small_stack<H: HashMode>() 
 #[test_case(&[0], &[], Some(&[]), false ; "Some(empty) is the empty key, not positive infinity")]
 fn test_collapse_range_contains(node: &[u8], start: &[u8], end: Option<&[u8]>, expected: bool) {
     assert_eq!(CollapseRange { start, end }.contains(node), expected);
+}
+
+/// Runs [`collect_within_budget`] over items whose size is their value, and
+/// returns how many it kept and the next item it left in the iterator.
+fn collect_sizes(sizes: &[usize], limit: Option<usize>, budget: usize) -> (usize, Option<usize>) {
+    let mut iter = sizes.iter().copied().map(Ok::<usize, ()>).peekable();
+    let kept = collect_within_budget(&mut iter, limit.and_then(NonZeroUsize::new), budget, |&n| n)
+        .unwrap();
+    (kept.len(), iter.next().transpose().unwrap())
+}
+
+#[test_case(&[], None, 10 => (0, None) ; "no items")]
+#[test_case(&[100, 1], None, 10 => (1, Some(1)) ; "first item over the budget is still taken")]
+#[test_case(&[1, 1], None, 0 => (1, Some(1)) ; "zero budget still takes the first item")]
+#[test_case(&[5, 5, 7], None, 10 => (2, Some(7)) ; "takes items that fill the budget exactly")]
+#[test_case(&[5, 4, 7], None, 10 => (2, Some(7)) ; "leaves the item that would cross the budget")]
+#[test_case(&[1, 1, 1], Some(2), 100 => (2, Some(1)) ; "stops at the limit before the budget")]
+#[test_case(&[1, 1], None, 100 => (2, None) ; "stops at the end of the items")]
+fn test_collect_within_budget(
+    sizes: &[usize],
+    limit: Option<usize>,
+    budget: usize,
+) -> (usize, Option<usize>) {
+    collect_sizes(sizes, limit, budget)
+}
+
+/// [`collect_within_budget`] returns the first error the iterator yields.
+#[test]
+fn test_collect_within_budget_returns_the_first_error() {
+    let mut iter = [Ok(1usize), Err("first"), Err("second")]
+        .into_iter()
+        .peekable();
+    let result = collect_within_budget(&mut iter, None, 100, |&n| n);
+    assert_eq!(result.map(|kept| kept.len()), Err("first"));
+}
+
+/// [`collect_within_budget`] takes at most [`MAX_PROOF_ITEMS`] items.
+#[test_case(MAX_PROOF_ITEMS + 1, None => (MAX_PROOF_ITEMS, Some(0)) ; "no limit")]
+#[test_case(MAX_PROOF_ITEMS + 1, Some(MAX_PROOF_ITEMS + 1) => (MAX_PROOF_ITEMS, Some(0)) ; "limit above MAX_PROOF_ITEMS")]
+#[test_case(MAX_PROOF_ITEMS, None => (MAX_PROOF_ITEMS, None) ; "exactly MAX_PROOF_ITEMS items")]
+fn test_collect_within_budget_stops_at_max_proof_items(
+    items: usize,
+    limit: Option<usize>,
+) -> (usize, Option<usize>) {
+    collect_sizes(&vec![0; items], limit, usize::MAX)
+}
+
+/// Range and change proofs stop at [`MAX_PROOF_ITEMS`] items and still decode.
+#[hash_mode]
+#[test]
+fn test_proof_generation_stops_at_max_proof_items<H: HashMode>() {
+    use crate::proofs::verify_change_proof_structure;
+    use crate::proofs::verify_range_proof_structure;
+
+    let count = u32::try_from(MAX_PROOF_ITEMS + 1).unwrap();
+    let target = init_merkle::<H, _, _, _>((0..count).map(|i| (i.to_be_bytes(), [1u8])));
+    let source = init_merkle::<H, _, _, _>(Vec::<(Vec<u8>, Vec<u8>)>::new());
+    let root_hash = target.nodestore().root_hash().unwrap();
+
+    let range = target.range_proof(None, None, None).unwrap();
+    assert_eq!(range.key_values().len(), MAX_PROOF_ITEMS);
+    let mut wire = Vec::new();
+    range.write_to_vec(&mut wire).unwrap();
+    let decoded = FrozenRangeProof::from_slice(&wire).unwrap();
+    verify_range_proof_structure(&decoded, root_hash.clone(), None, None, H::ALGORITHM, None)
+        .unwrap();
+
+    let change = target
+        .change_proof(None, None, source.nodestore(), None)
+        .unwrap();
+    assert_eq!(change.batch_ops().len(), MAX_PROOF_ITEMS);
+    let mut wire = Vec::new();
+    change.write_to_vec(&mut wire).unwrap();
+    let decoded = FrozenChangeProof::from_slice(&wire).unwrap();
+    verify_change_proof_structure(&decoded, root_hash, None, None, H::ALGORITHM, None).unwrap();
 }

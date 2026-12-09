@@ -25,19 +25,18 @@ pub use firewood_storage::CacheReadStrategy;
 use firewood_storage::CheckOpt;
 use firewood_storage::CheckerReport;
 use firewood_storage::Committed;
-use firewood_storage::CommittedId;
 use firewood_storage::DeletedNodeTracking;
 use firewood_storage::FileBacked;
 use firewood_storage::FileIoError;
 use firewood_storage::HashMode;
 use firewood_storage::HashedNodeReader;
-use firewood_storage::ImmutableProposal;
+use firewood_storage::ImmutableProposalNodeStore;
 use firewood_storage::Mutable;
 use firewood_storage::MutableKind;
+use firewood_storage::MutableProposalNodeStore;
 use firewood_storage::MutableReconNodeStore;
 use firewood_storage::NodeStore;
 use firewood_storage::NodeStoreHeader;
-use firewood_storage::Propose;
 use firewood_storage::RootStore;
 use firewood_storage::TrieHash;
 use firewood_storage::logger::trace;
@@ -126,7 +125,7 @@ pub struct ConfigManager {
 }
 
 pub type CommittedRevision<H> = Arc<NodeStore<Committed, FileBacked, H>>;
-type ProposedRevision<H> = Arc<NodeStore<Arc<ImmutableProposal>, FileBacked, H>>;
+type ProposedRevision<H> = Arc<ImmutableProposalNodeStore<FileBacked, H>>;
 
 /// Manages historical revisions and proposals for a [`crate::db::Db`].
 ///
@@ -348,10 +347,10 @@ impl<H: HashMode> RevisionManager<H> {
             .record(__lock_start.elapsed().as_secs_f64());
 
         // Steps 1-5: validate, reap, persist, insert (under write lock)
-        let new_id = self.commit_critical_section(&proposal, &mut revisions_guard)?;
+        let committed = self.commit_critical_section(&proposal, &mut revisions_guard)?;
         drop(revisions_guard);
         // Step 6: proposal cleanup and reparenting (lock released)
-        self.commit_cleanup(&proposal, new_id);
+        self.commit_cleanup(&proposal, &committed);
         Ok(())
     }
 
@@ -374,18 +373,17 @@ impl<H: HashMode> RevisionManager<H> {
     /// and inserts the new committed revision into the queue. The caller must
     /// hold the write lock on committed revisions and pass the locked queue in.
     ///
-    /// Returns the [`CommittedId`] of the revision the proposal now lives in:
-    /// either the freshly-inserted revision for a regular commit, or the
-    /// current latest revision's id when the proposal was absorbed by the
-    /// trivial fast path (proposal root hash equals the latest revision's).
-    /// The caller passes this id to [`Self::commit_cleanup`], which uses it
-    /// to reparent any sibling proposals that pointed at the just-committed
-    /// proposal.
+    /// Returns the revision the proposal now lives in. That is the freshly
+    /// inserted revision for a regular commit, or the current latest revision
+    /// when the trivial fast path absorbs a proposal whose root hash equals
+    /// the latest revision's. The caller passes it to [`Self::commit_cleanup`],
+    /// which reparents any proposals that pointed at the just-committed
+    /// proposal onto it.
     pub(crate) fn commit_critical_section(
         &self,
         proposal: &ProposedRevision<H>,
         revisions: &mut VecDeque<CommittedRevision<H>>,
-    ) -> Result<CommittedId, RevisionManagerError> {
+    ) -> Result<CommittedRevision<H>, RevisionManagerError> {
         // update the active revisions gauge on any path that drops the guard
         let mut revisions = DropGuard::new(revisions, |revisions| {
             firewood_gauge!(ACTIVE_REVISIONS).set_integer(revisions.len());
@@ -406,7 +404,7 @@ impl<H: HashMode> RevisionManager<H> {
 
         if proposal.root_hash() == current_revision.root_hash() {
             firewood_counter!(PROPOSAL_COMMITS_TRIVIAL).increment(1);
-            return Ok(current_revision.committed_id());
+            return Ok(Arc::clone(current_revision));
         }
 
         let committed = proposal.as_committed();
@@ -443,8 +441,6 @@ impl<H: HashMode> RevisionManager<H> {
             }
         }
 
-        let new_id = committed.committed_id();
-
         // Signal to the `PersistWorker` to persist this revision.
         let committed: CommittedRevision<H> = committed.into();
         let __submit_start = ::std::time::Instant::now();
@@ -463,18 +459,22 @@ impl<H: HashMode> RevisionManager<H> {
             // BLOCKING: write lock on `by_hash` (still inside the revisions
             // write lock). Same nested ordering as the reap path above; must
             // not be inverted.
-            self.by_hash.write().insert(hash, committed);
+            self.by_hash.write().insert(hash, committed.clone());
         }
 
-        Ok(new_id)
+        Ok(committed)
     }
 
     /// Proposal cleanup and reparenting.
     /// Called after releasing the committed revisions write lock.
     ///
-    /// `new_id` is the [`CommittedId`] children of `proposal` should reparent
+    /// `committed` is the revision children of `proposal` should reparent
     /// onto — the value returned by [`Self::commit_critical_section`].
-    pub(crate) fn commit_cleanup(&self, proposal: &ProposedRevision<H>, new_id: CommittedId) {
+    pub(crate) fn commit_cleanup(
+        &self,
+        proposal: &ProposedRevision<H>,
+        committed: &CommittedRevision<H>,
+    ) {
         // Free the proposal being committed and any proposals no longer referenced
         // by anyone else, then reparent the survivors that referenced this proposal.
         // Both phases run under a single lock acquisition so the reparented set is
@@ -514,7 +514,7 @@ impl<H: HashMode> RevisionManager<H> {
         // `commit_reparent` only locks each proposal's own `parent` field, not
         // `self.proposals`, so calling it under the outer lock cannot deadlock.
         for p in lock.iter() {
-            proposal.commit_reparent(p, new_id);
+            proposal.commit_reparent(p, committed);
         }
         drop(lock);
 
@@ -689,9 +689,9 @@ impl<H: HashMode> RevisionManager<H> {
     pub fn apply_batch(
         &self,
         use_parallel: &UseParallel,
-        mutable_nodestore: NodeStore<Mutable<Propose>, FileBacked, H>,
+        mutable_nodestore: MutableProposalNodeStore<FileBacked, H>,
         batch: impl IntoBatchIter,
-    ) -> Result<NodeStore<Mutable<Propose>, FileBacked, H>, api::Error> {
+    ) -> Result<MutableProposalNodeStore<FileBacked, H>, api::Error> {
         let batch = batch.into_iter();
         if Self::should_parallelize(use_parallel, &batch) {
             let mut parallel_merkle = ParallelMerkle::default();
@@ -776,6 +776,11 @@ mod tests {
             self.persist_worker.wait_persisted();
         }
 
+        /// Number of committed revisions still held in memory.
+        pub(crate) fn in_memory_revision_count(&self) -> usize {
+            self.in_memory_revisions.read().len()
+        }
+
         /// Returns true if the root node (if it exists) of this revision is
         /// persisted. Otherwise, returns false.
         ///
@@ -854,7 +859,7 @@ mod tests {
         use std::sync::atomic::Ordering;
         use std::thread;
 
-        use firewood_storage::ImmutableProposal;
+        use firewood_storage::ImmutableProposalNodeStore;
         use firewood_storage::LeafNode;
         use firewood_storage::NibblesIterator;
         use firewood_storage::Node;
@@ -882,7 +887,7 @@ mod tests {
 
         // Create an initial proposal and commit it to have a non-empty base
         let base_revision = manager.current_revision();
-        let mut proposal = NodeStore::new(&*base_revision).unwrap();
+        let mut proposal = NodeStore::new(&base_revision).unwrap();
         {
             let root = proposal.root_mut();
             *root = Some(Node::Leaf(LeafNode {
@@ -890,7 +895,7 @@ mod tests {
                 value: b"value".to_vec().into_boxed_slice(),
             }));
         }
-        let proposal: Arc<NodeStore<Arc<ImmutableProposal>, _, H>> =
+        let proposal: Arc<ImmutableProposalNodeStore<_, H>> =
             Arc::new(proposal.try_into().unwrap());
         manager.add_proposal(proposal.clone());
         manager.commit(proposal).unwrap();
@@ -958,7 +963,7 @@ mod tests {
 
                     // Create and commit a proposal
                     let current = manager.current_revision();
-                    let mut new_proposal = match NodeStore::new(&*current) {
+                    let mut new_proposal = match NodeStore::new(&current) {
                         Ok(p) => p,
                         Err(e) => {
                             eprintln!("Thread {thread_id}: Failed to create proposal: {e:?}");
@@ -978,7 +983,7 @@ mod tests {
                         }));
                     }
 
-                    let immutable: Arc<NodeStore<Arc<ImmutableProposal>, _, H>> =
+                    let immutable: Arc<ImmutableProposalNodeStore<_, H>> =
                         Arc::new(match new_proposal.try_into() {
                             Ok(p) => p,
                             Err(e) => {
@@ -1149,12 +1154,12 @@ mod tests {
 
         fn commit_leaf<H: HashMode>(manager: &RevisionManager<H>, i: u8) {
             let base = manager.current_revision();
-            let mut proposal = NodeStore::new(&*base).unwrap();
+            let mut proposal = NodeStore::new(&base).unwrap();
             *proposal.root_mut() = Some(Node::Leaf(LeafNode {
                 partial_path: Path::from_nibbles_iterator(NibblesIterator::new(&[i])),
                 value: Box::new([i]),
             }));
-            let proposal: Arc<NodeStore<Arc<ImmutableProposal>, _, H>> =
+            let proposal: Arc<ImmutableProposalNodeStore<_, H>> =
                 Arc::new(proposal.try_into().unwrap());
             manager.add_proposal(proposal.clone());
             manager.commit(proposal).unwrap();
@@ -1246,12 +1251,12 @@ mod tests {
         // in-memory queue and out of `by_hash`.
         for i in 0..2u8 {
             let base = manager.current_revision();
-            let mut proposal = NodeStore::new(&*base).unwrap();
+            let mut proposal = NodeStore::new(&base).unwrap();
             *proposal.root_mut() = Some(Node::Leaf(LeafNode {
                 partial_path: Path::from_nibbles_iterator(NibblesIterator::new(&[i])),
                 value: Box::new([i]),
             }));
-            let proposal: Arc<NodeStore<Arc<ImmutableProposal>, _, EthHash>> =
+            let proposal: Arc<ImmutableProposalNodeStore<_, EthHash>> =
                 Arc::new(proposal.try_into().unwrap());
             manager.add_proposal(proposal.clone());
             manager.commit(proposal).unwrap();

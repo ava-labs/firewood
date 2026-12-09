@@ -6,7 +6,7 @@
 //! commits each partial proof and resumes from the last key returned.
 //!
 //! When `limit` is set and fewer changes remain than the limit, the proof
-//! is indistinguishable from a complete proof (`hit_limit` is false). When
+//! is indistinguishable from a complete proof (`truncated` is false). When
 //! the limit actually truncates, the end proof validates against the last
 //! returned key rather than the requested `end_key`.
 
@@ -96,7 +96,7 @@ fn test_partial_proof_round_trip<H: HashMode>() {
     // Commit round 1
     let parent1 = target.revision(root1_target).unwrap();
     let proposal1 = target
-        .apply_change_proof_to_parent(&proof1, &*parent1)
+        .apply_change_proof_to_parent(&proof1, &parent1)
         .unwrap();
     let root_target_after_1 = proposal1.root_hash().unwrap();
     proposal1.commit().unwrap();
