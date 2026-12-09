@@ -60,7 +60,6 @@ use firewood_storage::ValueDigest;
 use firewood_storage::ensure_stack;
 use firewood_storage::hash_node_as_storage_trie_root_for_node;
 use firewood_storage::hash_node_as_storage_trie_root_parts;
-use firewood_storage::with_stack;
 
 use crate::ChangeProofVerificationContext;
 use crate::Proof;
@@ -75,7 +74,6 @@ use crate::api::FrozenRangeProof;
 use crate::api::HashKey;
 use crate::api::KeyType;
 use crate::api::KeyValuePair;
-use crate::api::MAX_KEY_BYTES;
 use crate::api::ValueType;
 use crate::api::{self};
 use crate::iter::MerkleKeyValueIter;
@@ -1235,8 +1233,7 @@ pub fn verify_range_proof<H: ProofCollection<Node = ProofNode>>(
         end: proven_right_edge(&right_boundary, last_kv_bytes, last_key_bytes),
     };
 
-    // All of the proving trie's walks share one stack segment.
-    with_stack(PROVING_TRIE_STACK, || match algorithm {
+    match algorithm {
         NodeHashAlgorithm::Ethereum => verify_range_proof_root_hash::<H, EthHash>(
             &all_proof_nodes,
             key_values,
@@ -1253,7 +1250,7 @@ pub fn verify_range_proof<H: ProofCollection<Node = ProofNode>>(
             right_boundary,
             root_hash,
         ),
-    })?;
+    }?;
 
     Ok(proven)
 }
@@ -1315,11 +1312,6 @@ fn verify_proof_node_values(
     }
     Ok(())
 }
-
-/// Stack size for building and hashing a range proof's proving trie. A walk
-/// takes at most one level per nibble, plus one for the root. This gives 4 KiB
-/// to each level of a walk over the longest key [`MAX_KEY_BYTES`] allows.
-const PROVING_TRIE_STACK: usize = (2 * MAX_KEY_BYTES + 1) * 4 * 1024;
 
 /// Reconstructs the trie from key-value pairs and proof nodes, then verifies
 /// that the computed root hash matches the expected one.
