@@ -1241,14 +1241,38 @@ pub fn verify_range_proof<H: ProofCollection<Node = ProofNode>>(
     Ok(proven)
 }
 
-/// Verifies that proof nodes with values within the range are included in `key_values`.
-/// Without this check, an attacker could hide key-value pairs that exist on an edge
-/// proof path by omitting them from `key_values` while reconciliation silently inserts
-/// them, making the root hash correct.
+/// Returns the byte key of `proof_node` if it is in the proven range. A node at
+/// an odd nibble length has no byte key, so this returns `None` for it.
 ///
 /// The right edge of the in-range comparison comes from `right_boundary`:
 /// `InRange(b)` includes `b`, `OutOfRange(b)` excludes it,
 /// `InRange(None)` has no upper bound.
+fn proof_node_key_in_range(
+    proof_node: &ProofNode,
+    first_key_bytes: Option<&[u8]>,
+    right_boundary: &RightBoundary<'_>,
+) -> Option<Vec<u8>> {
+    if !proof_node.key.len().is_multiple_of(2) {
+        return None;
+    }
+    let key_nibbles: Vec<u8> = proof_node
+        .key
+        .iter()
+        .map(|component| component.as_u8())
+        .collect();
+    let node_key_bytes: Vec<u8> = Path::from(key_nibbles.as_slice()).bytes_iter().collect();
+    let within_right = match right_boundary {
+        RightBoundary::InRange(None) => true,
+        RightBoundary::InRange(Some(end)) => node_key_bytes.as_slice() <= *end,
+        RightBoundary::OutOfRange(end) => node_key_bytes.as_slice() < end.as_ref(),
+    };
+    let in_range =
+        within_right && first_key_bytes.is_none_or(|start| node_key_bytes.as_slice() >= start);
+    in_range.then_some(node_key_bytes)
+}
+
+/// Verifies that in-range proof nodes with a value digest are included in
+/// `key_values`, with a value that matches the digest.
 fn verify_proof_node_values(
     proof_nodes: &[&ProofNode],
     first_key_bytes: Option<&[u8]>,
@@ -1256,42 +1280,26 @@ fn verify_proof_node_values(
     key_values: &[(impl KeyType, impl ValueType)],
 ) -> Result<(), api::Error> {
     for proof_node in proof_nodes {
-        // Only even-nibble-length keys correspond to byte keys with values
-        if !proof_node.key.len().is_multiple_of(2) {
-            continue;
-        }
-        // Only check nodes whose value digest is the actual value (not a Hash)
-        let Some(ValueDigest::Value(proof_value_bytes)) = &proof_node.value_digest else {
+        let Some(digest) = &proof_node.value_digest else {
             continue;
         };
-        let proof_value = proof_value_bytes.as_ref();
-        let key_nibbles: Vec<u8> = proof_node
-            .key
-            .iter()
-            .map(|component| component.as_u8())
-            .collect();
-        let node_key_bytes: Vec<u8> = Path::from(key_nibbles.as_slice()).bytes_iter().collect();
-        let within_right = match right_boundary {
-            RightBoundary::InRange(None) => true,
-            RightBoundary::InRange(Some(end)) => node_key_bytes.as_slice() <= *end,
-            RightBoundary::OutOfRange(end) => node_key_bytes.as_slice() < end.as_ref(),
+        let Some(node_key_bytes) =
+            proof_node_key_in_range(proof_node, first_key_bytes, right_boundary)
+        else {
+            continue;
         };
-        let in_range =
-            within_right && first_key_bytes.is_none_or(|start| node_key_bytes.as_slice() >= start);
-        if in_range {
-            match key_values.binary_search_by(|(k, _)| k.as_ref().cmp(node_key_bytes.as_slice())) {
-                Err(_) => {
-                    return Err(api::Error::ProofError(
-                        ProofError::ProofNodeHasUnincludedValue,
-                    ));
-                }
-                Ok(idx) => {
-                    let Some((_, kv_value)) = key_values.get(idx) else {
-                        unreachable!("binary_search returned valid index");
-                    };
-                    if kv_value.as_ref() != proof_value {
-                        return Err(api::Error::ProofError(ProofError::ProofNodeValueMismatch));
-                    }
+        match key_values.binary_search_by(|(k, _)| k.as_ref().cmp(node_key_bytes.as_slice())) {
+            Err(_) => {
+                return Err(api::Error::ProofError(
+                    ProofError::ProofNodeHasUnincludedValue,
+                ));
+            }
+            Ok(idx) => {
+                let Some((_, kv_value)) = key_values.get(idx) else {
+                    unreachable!("binary_search returned valid index");
+                };
+                if !digest.verify(kv_value.as_ref()) {
+                    return Err(api::Error::ProofError(ProofError::ProofNodeValueMismatch));
                 }
             }
         }
@@ -1325,28 +1333,22 @@ fn verify_range_proof_root_hash<P: ProofCollection<Node = ProofNode>, H: HashMod
 
     let mut proof_node_map: HashMap<PathBuf, &ProofNode> = HashMap::new();
     for proof_node in all_proof_nodes {
-        // The callback handles value conflicts between proof nodes and the
-        // proving trie. For range proofs:
-        //  - ValueDigest::Value: The proof node carries a value that the
-        //    proving trie doesn't have (e.g., empty range where no key-value
-        //    pairs were inserted). Accept the proof's value.
-        //  - ValueDigest::Hash: When the hash matches the branch value,
-        //    reconcile_branch_proof_node returns early (no callback). When the
-        //    branch has no value, the node is out of range — its subtree is
-        //    represented by the proof's stored hash, so we accept it with no
-        //    value (`Ok(None)`). A hash mismatch against an *existing* branch
-        //    value is a real conflict and is rejected. (In-range range-proof
-        //    keys are always present in `key_values`, so a missing branch
-        //    value here can only be out of range.)
-        //  - ValueDigest::None: Unreachable — if the trie has a value, the
-        //    proof node will carry Value or Hash, not None.
+        // An in-range node conflicts only when `key_values` omits its key or
+        // holds a different value, so it is rejected. Out of range, the proof's
+        // value is used. A hashed value leaves the branch empty, and hashing then
+        // uses the digest.
         proving_merkle.reconcile_branch_proof_node(
             proof_node,
             H::ALGORITHM,
-            |pn, branch_value| match &pn.value_digest {
-                Some(ValueDigest::Value(v)) => Ok(Some(v.clone())),
-                _ if branch_value.is_none() => Ok(None),
-                _ => Err(ProofError::UnexpectedValue),
+            |pn, branch_value| {
+                if proof_node_key_in_range(pn, first_key_bytes, &right_boundary).is_some() {
+                    return Err(ProofError::UnexpectedValue);
+                }
+                match &pn.value_digest {
+                    Some(ValueDigest::Value(v)) => Ok(Some(v.clone())),
+                    _ if branch_value.is_none() => Ok(None),
+                    _ => Err(ProofError::UnexpectedValue),
+                }
             },
         )?;
         match proof_node_map.entry(proof_node.key.clone()) {
