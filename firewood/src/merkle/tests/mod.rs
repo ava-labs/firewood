@@ -14,6 +14,7 @@ mod triehash;
 
 use std::collections::HashMap;
 use std::fmt::Write;
+use std::sync::Arc;
 
 use firewood_macros::hash_mode;
 use firewood_storage::Committed;
@@ -23,12 +24,11 @@ use firewood_storage::EthHash;
 use firewood_storage::HashMode;
 use firewood_storage::MemStore;
 use firewood_storage::MerkleDbHash;
-use firewood_storage::Mutable;
+use firewood_storage::MutableProposalNodeStore;
 use firewood_storage::NodeHashAlgorithm;
 use firewood_storage::NodeStore;
 use firewood_storage::NodeStoreHeader;
 use firewood_storage::PathComponent;
-use firewood_storage::Propose;
 use firewood_storage::RootReader;
 use firewood_storage::TrieHash;
 use firewood_storage::ValueDigest;
@@ -106,7 +106,7 @@ fn generate_random_kvs(rng: &firewood_storage::SeededRng, n: usize) -> Vec<(Vec<
 }
 
 fn into_committed<H: HashMode>(
-    merkle: Merkle<NodeStore<Arc<ImmutableProposal>, MemStore, H>>,
+    merkle: Merkle<ImmutableProposalNodeStore<MemStore, H>>,
     header: &mut NodeStoreHeader,
 ) -> Merkle<NodeStore<Committed, MemStore, H>> {
     let ns = merkle.into_inner().as_committed();
@@ -273,7 +273,7 @@ fn insert_one<H: HashMode>() {
     merkle.insert(b"abc", Box::new([])).unwrap();
 }
 
-fn create_in_memory_merkle<H: HashMode>() -> Merkle<NodeStore<Mutable<Propose>, MemStore, H>> {
+fn create_in_memory_merkle<H: HashMode>() -> Merkle<MutableProposalNodeStore<MemStore, H>> {
     let memstore = MemStore::new(Vec::new());
 
     let nodestore = NodeStore::new_empty_proposal(memstore.into(), DeletedNodeTracking::Enabled);
@@ -526,7 +526,7 @@ fn remove_prefix_exact<H: HashMode>() {
     }
 }
 
-fn two_byte_all_keys<H: HashMode>() -> Merkle<NodeStore<Mutable<Propose>, MemStore, H>> {
+fn two_byte_all_keys<H: HashMode>() -> Merkle<MutableProposalNodeStore<MemStore, H>> {
     let mut merkle = create_in_memory_merkle::<H>();
     for key_val in u8::MIN..=u8::MAX {
         let key = [key_val, key_val];
@@ -996,13 +996,10 @@ fn test_root_hash_reversed_deletions<H: HashMode>() -> Result<(), FileIoError> {
             (vec![], complete_immutable_merkle),
             |(mut new_hashes, immutable_merkle_before_removal), (k, _)| {
                 let before = immutable_merkle_before_removal.dump_to_string().unwrap();
-                let mut merkle = Merkle::from(
-                    NodeStore::new(immutable_merkle_before_removal.nodestore()).unwrap(),
-                );
+                let mut merkle = immutable_merkle_before_removal.fork().unwrap();
                 merkle.remove(k).unwrap();
-                let immutable_merkle_after_removal: Merkle<
-                    NodeStore<Arc<ImmutableProposal>, _, H>,
-                > = merkle.try_into().unwrap();
+                let immutable_merkle_after_removal: Merkle<ImmutableProposalNodeStore<_, H>> =
+                    merkle.try_into().unwrap();
                 new_hashes.push((
                     immutable_merkle_after_removal.nodestore.root_hash(),
                     k,
@@ -1043,7 +1040,7 @@ fn remove_nonexistent_with_one<H: HashMode>() {
 #[hash_mode]
 #[test]
 fn test_get_branch_from_nibbles_mut<H: HashMode>() {
-    type TestMerkle<H> = Merkle<NodeStore<Mutable<Propose>, MemStore, H>>;
+    type TestMerkle<H> = Merkle<MutableProposalNodeStore<MemStore, H>>;
     let mut merkle = create_in_memory_merkle::<H>();
     merkle.insert(b"\xab", Box::from([1])).unwrap();
     merkle.insert(b"\xac", Box::from([2])).unwrap();

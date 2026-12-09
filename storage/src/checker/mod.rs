@@ -5,6 +5,7 @@ mod range_set;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::sync::Arc;
 
 use indicatif::ProgressBar;
 pub(crate) use range_set::LinearAddressRangeSet;
@@ -16,12 +17,11 @@ use crate::HashMode;
 use crate::HashType;
 use crate::HashedNodeReader;
 use crate::LinearAddress;
-use crate::Mutable;
+use crate::MutableProposalNodeStore;
 use crate::Node;
 use crate::NodeReader;
 use crate::NodeStore;
 use crate::Path;
-use crate::Propose;
 use crate::ReadableStorage;
 use crate::RootReader;
 use crate::StoredAreaParent;
@@ -584,17 +584,17 @@ impl<S: WritableStorage, H: HashMode> NodeStore<Committed, S, H> {
     ///
     /// Returns a [`FileIoError`] if a mutable proposal cannot be created from the current nodestore.
     pub fn fix(
-        &self,
+        self: &Arc<Self>,
         header: &mut NodeStoreHeader,
         check_report: CheckerReport,
     ) -> Result<FixReport, FileIoError> {
-        let mut proposal = NodeStore::<Mutable<Propose>, S, H>::new(self)?;
+        let mut proposal = MutableProposalNodeStore::<S, H>::new(self)?;
 
         Ok(proposal.fix(header, check_report))
     }
 }
 
-impl<S: WritableStorage, H: HashMode> NodeStore<Mutable<Propose>, S, H> {
+impl<S: WritableStorage, H: HashMode> MutableProposalNodeStore<S, H> {
     fn fix(&mut self, header: &mut NodeStoreHeader, check_report: CheckerReport) -> FixReport {
         let mut fixed = Vec::new();
         let mut unfixable = Vec::new();
@@ -747,11 +747,12 @@ mod test {
     use crate::BranchNode;
     use crate::Child;
     use crate::Children;
+    use crate::CommittedNodeStore;
     use crate::DeletedNodeTracking;
     use crate::EthHash;
     use crate::FreeListParent;
     use crate::HashMode;
-    use crate::ImmutableProposal;
+    use crate::ImmutableProposalNodeStore;
     use crate::LeafNode;
     use crate::MerkleDbHash;
     use crate::NodeStore;
@@ -1175,8 +1176,10 @@ mod test {
     #[test]
     fn fix_freelist_with_overlap<H: HashMode>() {
         let memstore = MemStore::new(Vec::new());
-        let nodestore =
-            NodeStore::new_empty_committed(memstore.into(), DeletedNodeTracking::Enabled);
+        let nodestore = Arc::new(NodeStore::new_empty_committed(
+            memstore.into(),
+            DeletedNodeTracking::Enabled,
+        ));
         let TestFreelist {
             high_watermark,
             free_ranges: _,
@@ -1187,7 +1190,7 @@ mod test {
         let expected_error_num = errors.len();
 
         // fix the freelist
-        let mut proposal = NodeStore::<Mutable<Propose>, _, H>::new(&nodestore).unwrap();
+        let mut proposal = MutableProposalNodeStore::<_, H>::new(&nodestore).unwrap();
         let fix_report = proposal.fix(
             &mut header,
             CheckerReport {
@@ -1202,8 +1205,7 @@ mod test {
         assert_eq!(fix_report.fixed.len(), expected_error_num);
         assert_eq!(fix_report.unfixable.len(), 0);
 
-        let immutable_proposal =
-            NodeStore::<Arc<ImmutableProposal>, _, H>::try_from(proposal).unwrap();
+        let immutable_proposal = ImmutableProposalNodeStore::<_, H>::try_from(proposal).unwrap();
         let mut visited = LinearAddressRangeSet::new(high_watermark).unwrap();
         let (_, free_list_errors) =
             immutable_proposal.visit_freelist(header.free_lists(), &mut visited, None);
@@ -1216,8 +1218,10 @@ mod test {
         // Write free lists with a corrupt head and a corrupt interior link, and flush the
         // header that references them.
         let memstore = MemStore::new(Vec::new());
-        let nodestore: NodeStore<Committed, _, H> =
-            NodeStore::new_empty_committed(memstore.into(), DeletedNodeTracking::Enabled);
+        let nodestore: Arc<CommittedNodeStore<_, H>> = Arc::new(NodeStore::new_empty_committed(
+            memstore.into(),
+            DeletedNodeTracking::Enabled,
+        ));
         let TestFreelist {
             high_watermark,
             free_ranges: _,

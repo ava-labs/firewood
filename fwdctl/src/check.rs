@@ -99,7 +99,8 @@ fn run_with_hash_mode<H: HashMode>(opts: &Options) -> Result<(), api::Error> {
     } else {
         DeletedNodeTracking::Enabled
     };
-    let nodestore: NodeStore<_, _, H> = NodeStore::open(&header, storage, deleted_node_tracking)?;
+    let nodestore: Arc<NodeStore<_, _, H>> =
+        Arc::new(NodeStore::open(&header, storage, deleted_node_tracking)?);
     let check_report = nodestore.check(&header, check_ops);
 
     println!("Errors ({}): ", check_report.errors.len());
