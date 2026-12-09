@@ -151,7 +151,6 @@ fn assert_disjoint_keys_present<H: HashMode>(db: &TestDb<H>, label: &str) {
 
 #[hash_mode]
 #[test]
-#[expect(clippy::arithmetic_side_effects)]
 fn test_concurrent_commit_with_rebase_no_freelist_corruption<H: HashMode>() {
     let db = test_db_with_tight_revisions::<H>();
 
