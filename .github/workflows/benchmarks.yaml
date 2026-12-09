@@ -59,8 +59,9 @@ jobs:
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
   # Sole writer of the shared cache, and deliberately not a dependency of the
-  # matrix. rust-cache's SAVE_TARGETS is {lib, proc-macro}, so bench binaries
-  # and target/criterion are pruned before the tarball is written and each leg
+  # matrix. rust-cache's SAVE_TARGETS holds only library kinds (lib, rlib,
+  # dylib, cdylib, staticlib, proc-macro), so bench binaries and
+  # target/criterion are pruned before the tarball is written and each leg
   # relinks its own binary no matter what this job does; gating on it would add
   # its full build to the critical path to hand the legs nothing but the
   # dependency rlibs they already restore from the cache. Running it alongside
