@@ -335,8 +335,9 @@ pub enum ProofError {
     #[error("boundary proofs diverge at the root node")]
     BoundaryProofsDivergeAtRoot,
 
-    /// Non-empty end proof when no end key is set and no batch operations.
-    #[error("unexpected non-empty end proof with no end key and no batch operations")]
+    /// Non-empty end proof with no end key and nothing for it to bound, meaning
+    /// no key-values in a range proof or no batch operations in a change proof.
+    #[error("unexpected non-empty end proof with no end key and no key-values or batch operations")]
     UnexpectedEndProof,
 
     /// In-range child hash mismatch between proof and proposal.
