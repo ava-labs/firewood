@@ -30,11 +30,11 @@
 //!   than commit directly against the second "A" — its deleted list refers
 //!   to nodes from the first A, which may already have been freed.
 //!
-//! - `test_empty_parent_rebase_after_reap`: a proposal whose recorded
-//!   committed parent is the initial empty trie commits via rebase after
-//!   enough other commits have reaped the initial empty revision out of
-//!   the manager's queue. The empty-parent diff must use a synthetic empty
-//!   view rather than `revisions_guard.front()` (which is no longer empty).
+//! - `test_empty_parent_rebase_after_reap`: a proposal off the initial
+//!   empty trie commits via rebase after more commits than `max_revisions`
+//!   have landed. The proposal holds the empty revision, so reaping stops
+//!   there and the rebase diff runs against that revision instead of the
+//!   oldest one left in the queue.
 
 use std::thread;
 
@@ -46,7 +46,6 @@ use firewood_storage::HashMode;
 use firewood_storage::MerkleDbHash;
 
 use super::TestDb;
-use crate::api;
 use crate::api::Db as _;
 use crate::api::DbView as _;
 use crate::api::Proposal as _;
@@ -176,42 +175,17 @@ fn test_concurrent_commit_with_rebase_no_freelist_corruption<H: HashMode>() {
             let db_ref: &crate::db::Db<H> = &db;
             handles.push(s.spawn(move || {
                 for c in 0..COMMITS_PER_THREAD {
-                    // Build the batch once and retry around it. On a slow
-                    // CI runner, a thread can hold its proposal long enough
-                    // for the proposal's recorded committed parent to be
-                    // reaped out of the manager's `by_hash` index before
-                    // `commit_with_rebase` looks it up — that surfaces as
-                    // `api::Error::RevisionNotFound` (the rebase diff
-                    // needs the old parent, and without `root_store` it
-                    // has no fallback). That's a known limitation of the
-                    // rebase path under heavy reaping, not the freelist
-                    // corruption this test is here to catch, so retry with
-                    // a fresh proposal off the latest revision and keep
-                    // going. Cap retries so a real wedge still surfaces.
-                    let build_batch = || -> Vec<BatchOp<Vec<u8>, Vec<u8>>> {
-                        (0..KEYS_PER_BATCH)
-                            .map(|k| BatchOp::Put {
-                                key: key(t, c, k),
-                                value: value(t, c, k),
-                            })
-                            .collect()
-                    };
-                    let mut attempts = 0;
-                    loop {
-                        attempts += 1;
-                        assert!(
-                            attempts <= 16,
-                            "commit_with_rebase wedged after {attempts} retries at thread {t}, commit {c}",
-                        );
-                        let proposal = db_ref.propose(build_batch()).expect("propose");
-                        match proposal.commit_with_rebase() {
-                            Ok(_) => break,
-                            Err(api::Error::RevisionNotFound { .. }) => {}
-                            Err(e) => panic!(
-                                "commit_with_rebase must not error under contention (other than RevisionNotFound): {e:?}"
-                            ),
-                        }
-                    }
+                    let batch: Vec<_> = (0..KEYS_PER_BATCH)
+                        .map(|k| BatchOp::Put {
+                            key: key(t, c, k),
+                            value: value(t, c, k),
+                        })
+                        .collect();
+                    db_ref
+                        .propose(batch)
+                        .expect("propose")
+                        .commit_with_rebase()
+                        .expect("commit_with_rebase must not error under contention");
                 }
             }));
         }
@@ -439,24 +413,20 @@ fn test_round_trip_rejects_stale_parent<H: HashMode>() {
     assert_check_clean(&db, "post-round-trip", false);
 }
 
-/// A proposal built off the initial empty revision (`Hash(None)` parent),
-/// commits cleanly via rebase even after enough unrelated commits have
-/// reaped the initial empty revision from the manager's revisions queue.
+/// A proposal built off the initial empty revision commits cleanly via
+/// rebase after more unrelated commits than `max_revisions` have landed.
 ///
-/// Without a synthetic empty view, the rebase diff would use
-/// `revisions_guard.front()` as the "old parent", but by the time the
-/// proposal commits the front entry is no longer empty — the diff would
-/// then mis-compute the rebased batch (treating other revisions' keys as
-/// deletions). With the fix, an empty `Committed` view is constructed
-/// on the fly, so the diff yields exactly the proposal's puts and the
-/// rebased commit preserves all prior state.
+/// The proposal holds the empty revision it was built on, so reaping stops
+/// there and the rebase diff runs against that revision. A diff against the
+/// oldest revision left in the queue would read the filler keys as deletions
+/// and drop them from the rebased commit.
 #[hash_mode]
 #[test]
 fn test_empty_parent_rebase_after_reap<H: HashMode>() {
     // A tighter `max_revisions` than the concurrent tests use: those need
     // a higher cap so the persist worker can keep up, but here we just
-    // need a small N so a handful of fillers reaps the initial empty
-    // revision out of the queue.
+    // need a small N so a handful of fillers would reap the initial empty
+    // revision if the proposal did not hold it.
     const TIGHT_MAX_REVISIONS: usize = 4;
 
     let db = TestDb::<H>::new_with_config(
@@ -479,8 +449,8 @@ fn test_empty_parent_rebase_after_reap<H: HashMode>() {
         }])
         .expect("propose off empty");
 
-    // Commit enough unrelated revisions to exceed TIGHT_MAX_REVISIONS so
-    // the initial empty revision is reaped out of the front of the queue.
+    // Commit more unrelated revisions than TIGHT_MAX_REVISIONS, enough to
+    // reap the initial empty revision if the proposal did not hold it.
     let filler_count = TIGHT_MAX_REVISIONS.wrapping_add(2);
     let mut filler_keys = Vec::with_capacity(filler_count);
     for i in 0..filler_count {
@@ -495,9 +465,8 @@ fn test_empty_parent_rebase_after_reap<H: HashMode>() {
             .expect("commit filler");
     }
 
-    // P's parent is now stale (initial empty revision, possibly reaped).
-    // commit_with_rebase must use a synthetic empty parent for diffing and
-    // produce exactly [Put(p_key, p_val)] as the rebased batch.
+    // P's parent is now stale. commit_with_rebase diffs P against the empty
+    // revision it holds and replays exactly [Put(p_key, p_val)].
     proposal
         .commit_with_rebase()
         .expect("empty-parent rebase must succeed after reap");
