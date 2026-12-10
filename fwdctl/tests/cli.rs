@@ -691,6 +691,29 @@ fn fwdctl_check_fix_requires_the_database_lock<H: HashMode>() {
     });
 }
 
+/// Each insert opens the database and commits once, so the earlier roots are
+/// live only through the root chain. `check` must not report their nodes as
+/// leaked.
+#[hash_mode]
+#[test]
+fn fwdctl_check_counts_revisions_from_earlier_opens<H: HashMode>() {
+    with_tmpdir(|db_path| {
+        create_db(db_path, H::ALGORITHM);
+        for key in ["a", "b", "c"] {
+            insert_key_value(db_path, &key.repeat(64), "value");
+        }
+
+        cargo_bin_cmd!()
+            .arg("check")
+            .arg("--db")
+            .arg(db_path)
+            .arg("--hash-check")
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("Errors (0)"));
+    });
+}
+
 #[hash_mode]
 #[test]
 fn test_slow_fwdctl_check_db_with_data<H: HashMode>() {

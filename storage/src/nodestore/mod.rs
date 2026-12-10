@@ -88,6 +88,7 @@ pub use header::{CargoVersion, GitDescribe, NodeStoreHeader};
 pub use primitives::AreaIndex;
 pub use primitives::LinearAddress;
 pub use root_chain::RootChainError;
+pub(crate) use root_chain::RootFooter;
 use smallvec::SmallVec;
 
 use super::linear::WritableStorage;
@@ -250,6 +251,12 @@ impl<S: ReadableStorage, H: HashMode> NodeStore<Committed, S, H> {
     #[must_use]
     pub const fn expired(&self) -> Option<NonZeroU64> {
         self.kind.expired
+    }
+
+    /// Records the newest expired root's sequence number. Taking `&mut self`
+    /// limits this to before the revision is shared.
+    pub const fn set_expired(&mut self, expired: Option<NonZeroU64>) {
+        self.kind.expired = expired;
     }
 }
 
@@ -1759,7 +1766,8 @@ mod tests {
             .unwrap()
             .downcast_ref::<primitives::AreaSizeError>()
             .unwrap();
-        assert_eq!(io_err_source.0, 16_777_225);
+        // The node plus its 4-byte root footer: tag, no prior, sequence 1, nothing expired.
+        assert_eq!(io_err_source.0, 16_777_229);
     }
 
     /// Test that persisting a branch node with children succeeds.

@@ -53,7 +53,6 @@ pub struct RootFooter {
 }
 
 impl RootFooter {
-    #[cfg_attr(not(test), expect(dead_code, reason = "used later"))]
     pub(crate) fn write_to<T: ExtendableBytes>(&self, out: &mut T) {
         // `expired` comes from a root persisted earlier, so it is below `seq`.
         out.push(TAG_CHAIN);
@@ -448,6 +447,20 @@ mod tests {
         assert_eq!(recovered, chain.roots[..3]);
         assert_eq!(chain.head.persisted_seq(), Some(seq(4)));
         assert_eq!(chain.head.expired(), None);
+    }
+
+    /// A caller that persists roots directly, without numbering anything, gets
+    /// roots that `persist` numbered and linked.
+    #[hash_mode]
+    #[test]
+    fn persist_numbers_and_links_roots<H: HashMode>() {
+        let mut chain = Chain::<H>::persisted(3);
+        assert_eq!(chain.head.persisted_seq(), Some(seq(3)));
+        assert!(chain.header.head_has_footer());
+        assert_eq!(chain.header.last_seq(), Some(seq(3)));
+
+        let recovered = chain.recover(usize::MAX);
+        assert_eq!(recovered, chain.roots[..2]);
     }
 
     #[hash_mode]

@@ -251,6 +251,25 @@ impl Node {
         H: HashMode,
         T: ExtendableBytes + AsRef<[u8]> + std::ops::IndexMut<usize, Output = u8>,
     {
+        self.as_bytes_with_trailer::<H, T>(encoded, |_| {})
+    }
+
+    /// Like [`Node::as_bytes`], but calls `trailer` to append bytes after the
+    /// node before choosing the area size, so the area holds both.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the encoded size, trailer included, exceeds the
+    /// maximum area size.
+    pub(crate) fn as_bytes_with_trailer<H, T>(
+        &self,
+        encoded: &mut T,
+        trailer: impl FnOnce(&mut T),
+    ) -> Result<AreaIndex, Error>
+    where
+        H: HashMode,
+        T: ExtendableBytes + AsRef<[u8]> + std::ops::IndexMut<usize, Output = u8>,
+    {
         // Push placeholder for area size index (will be updated later)
         let area_size_index_position = encoded.as_ref().len();
         encoded.push(0);
@@ -333,6 +352,8 @@ impl Node {
                 encoded.extend_from_slice(&l.value);
             }
         }
+
+        trailer(encoded);
 
         // Calculate the area index from the encoded length (subtract position to get just this node's size)
         let node_size = encoded
