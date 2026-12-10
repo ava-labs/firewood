@@ -96,6 +96,12 @@ where
     }
 
     fn single_key_proof<K: api::KeyType>(&self, key: K) -> Result<FrozenProof, api::Error> {
+        // A proof carries the hash of every child it skips. A reconstructed
+        // view hashes lazily and has none for the nodes it changed until its
+        // root hash is computed, which also keeps the hashed tree for later
+        // reads. Committed revisions and proposals are already hashed, so this
+        // only reads their stored root hash.
+        HashedNodeReader::root_hash(self);
         let merkle = Merkle::from(self);
         merkle.prove(key.as_ref()).map_err(api::Error::from)
     }
@@ -106,6 +112,8 @@ where
         last_key: Option<K>,
         limit: Option<NonZeroUsize>,
     ) -> Result<FrozenRangeProof, api::Error> {
+        // See `single_key_proof`.
+        HashedNodeReader::root_hash(self);
         Merkle::from(self).range_proof(
             first_key.as_ref().map(AsRef::as_ref),
             last_key.as_ref().map(AsRef::as_ref),

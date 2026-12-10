@@ -5,6 +5,7 @@ mod concurrent_rebase;
 mod merge;
 mod proposal_parent;
 mod rebase_account;
+mod reconstructed_proofs;
 mod trivial_commit;
 
 use super::test::TestDb;
