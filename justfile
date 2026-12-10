@@ -63,7 +63,15 @@ ci-check-go-generate:
     fi
 
 # Regenerate Bazel module metadata after changing Bazel or Cargo dependencies.
-update-bazel-metadata:
+# Pass `check` to validate generated metadata without downloading its manifest.
+update-bazel-metadata mode="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "{{mode}}" in
+        "") ./scripts/update-bazel-rust-toolchain-shas.sh ;;
+        check) ./scripts/update-bazel-rust-toolchain-shas.sh --check ;;
+        *) echo "error: unknown Bazel metadata mode '{{mode}}'" >&2; exit 2 ;;
+    esac
     ./scripts/update-bazel-ffi-crates.sh
     ./scripts/run-bazel.sh mod tidy
 
@@ -71,11 +79,12 @@ update-bazel-metadata:
 ci-check-bazel-metadata:
     #!/usr/bin/env bash
     set -euo pipefail
+    bash ./scripts/tests/test-bazel-metadata.sh
     before=$(git status --porcelain)
-    ./scripts/run-just.sh update-bazel-metadata
+    ./scripts/run-just.sh update-bazel-metadata check
     after=$(git status --porcelain)
     if [[ "$before" != "$after" ]]; then
-        echo "error: Bazel metadata is stale. Run just update-bazel-metadata and commit the changes." >&2
+        echo "error: Bazel metadata is stale; run \`just update-bazel-metadata\`, then stage or commit the changes." >&2
         git --no-pager diff
         exit 1
     fi
@@ -87,6 +96,10 @@ ci-check-bazel-toolchain:
 # Check that Bazel compiles the FFI's Rust crates with the same settings as Cargo.
 ci-check-bazel-cargo-equivalence:
     ./scripts/check-bazel-cargo-equivalence.sh
+
+# Check cold-cache preparation with fresh output bases and no remote cache.
+ci-check-bazel-cache:
+    ./scripts/check-bazel-cache.sh
 
 # Build and test the Bazel FFI.
 ci-test-ffi-bazel:
