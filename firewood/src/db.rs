@@ -2276,6 +2276,72 @@ mod test {
         assert_eq!(after_reopen, before_reopen);
     }
 
+    /// A reap queued by a commit that does not reach the persist threshold is
+    /// still applied when the database closes, so its areas are reused after
+    /// reopening.
+    #[hash_mode]
+    #[test]
+    fn test_close_reaps_below_persist_threshold<H: HashMode>() {
+        // A gap of 3 persists every second commit, writing only the second
+        // commit's leaf.
+        let cfg = DbConfig::builder()
+            .manager(
+                RevisionManagerConfig::builder()
+                    .max_revisions(4)
+                    .max_persistence_gap(nonzero!(3u64))
+                    .build(),
+            )
+            .build();
+        let mut db = TestDb::<H>::new_with_config(cfg);
+
+        // Overwrite one key, so every written leaf has the same size.
+        let commit = |db: &TestDb<H>, value: u8| {
+            let batch = vec![BatchOp::Put {
+                key: b"key".to_vec(),
+                value: vec![value],
+            }];
+            db.propose(batch).unwrap().commit().unwrap();
+        };
+        let high_watermark = |db: &TestDb<H>| {
+            db.check(CheckOpt {
+                hash_check: false,
+                progress_bar: None,
+            })
+            .db_stats
+            .high_watermark
+        };
+
+        // Waiting after each pair pins every persist to an even commit. The
+        // eighth commit's cycle reaps the third revision, freeing the second
+        // leaf.
+        for [first, second] in [[0, 1], [2, 3], [4, 5], [6, 7]] {
+            commit(&db, first);
+            commit(&db, second);
+            db.manager.wait_persisted();
+        }
+        let before_close = high_watermark(&db);
+
+        // The ninth commit queues the reap that frees the fourth leaf without
+        // reaching the threshold. Closing writes the ninth leaf into the
+        // second leaf's area, then applies that reap.
+        commit(&db, 8);
+        db = db.reopen();
+        let latest = db.view(db.root_hash().unwrap()).unwrap();
+        assert_eq!(latest.val(b"key").unwrap().as_deref(), Some(&[8][..]));
+        drop(latest);
+        assert_eq!(high_watermark(&db), before_close);
+
+        // The next persist writes one leaf, which fits in the fourth leaf's area.
+        commit(&db, 9);
+        commit(&db, 10);
+        db.manager.wait_persisted();
+        assert_eq!(
+            high_watermark(&db),
+            before_close,
+            "the reap queued before close was lost"
+        );
+    }
+
     #[hash_mode]
     #[test]
     #[expect(clippy::arithmetic_side_effects)]
