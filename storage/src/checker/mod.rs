@@ -167,6 +167,9 @@ struct SubTrieMetadata {
     /// [`NodeStore::compute_node_ethhash`]);
     /// always present so the checker stays scheme-agnostic.
     has_peers: bool,
+    /// Skip areas already visited. Older chained roots share subtrees with
+    /// newer ones, which were checked when first reached.
+    skip_visited: bool,
 }
 
 /// [`NodeStore`] checker
@@ -212,6 +215,7 @@ where
                         &mut visited,
                         opt.progress_bar.as_ref(),
                         opt.hash_check,
+                        false,
                     );
                     errors.extend(trie_errors);
                     Some(trie_stats)
@@ -257,6 +261,7 @@ where
         visited: &mut LinearAddressRangeSet,
         progress_bar: Option<&ProgressBar>,
         hash_check: bool,
+        skip_visited: bool,
     ) -> (TrieStats, Vec<CheckerError>) {
         let trie = SubTrieMetadata {
             root_address,
@@ -265,6 +270,7 @@ where
             depth: 0,
             path_prefix: Path::new(),
             has_peers: false,
+            skip_visited,
         };
         let mut trie_stats = TrieStats::default();
         let errors = self
@@ -291,10 +297,39 @@ where
             depth,
             path_prefix,
             has_peers,
+            skip_visited,
         } = subtrie;
 
         // check that address is aligned
         check_area_aligned(subtrie_root_address, StoredAreaParent::TrieNode(parent))?;
+
+        if skip_visited && visited.contains(subtrie_root_address) {
+            // The hash catches a pointer into the middle of a visited area,
+            // which the range set can't tell from an area start.
+            if hash_check {
+                let (node, _) = self
+                    .read_node_with_num_bytes_from_disk(subtrie_root_address)
+                    .map_err(|e| {
+                        vec![CheckerError::IO {
+                            error: e,
+                            parent: StoredAreaParent::TrieNode(parent),
+                        }]
+                    })?;
+                let hash = Self::compute_node_ethhash(&node, &path_prefix, has_peers);
+                if hash != subtrie_root_hash {
+                    let mut path = path_prefix;
+                    path.0.extend_from_slice(node.partial_path());
+                    return Err(vec![CheckerError::HashMismatch {
+                        path,
+                        address: subtrie_root_address,
+                        parent,
+                        parent_stored_hash: subtrie_root_hash,
+                        computed_hash: hash,
+                    }]);
+                }
+            }
+            return Ok(());
+        }
 
         // read the node from the disk - we avoid cache since we will never visit the same node twice
         let (area_index, area_size) =
@@ -435,6 +470,7 @@ where
                         depth: depth.saturating_add(1),
                         path_prefix: child_path_prefix,
                         has_peers: num_children != 1,
+                        skip_visited,
                     };
                     if let Err(e) = crate::stack::ensure_stack(|| {
                         self.visit_trie_helper(
@@ -1016,6 +1052,7 @@ mod test {
             &mut visited,
             None,
             true,
+            false,
         );
         let complement = visited.complement();
         assert_eq!(complement.into_iter().collect::<Vec<_>>(), vec![]);
@@ -1083,6 +1120,7 @@ mod test {
             &mut visited,
             None,
             true,
+            false,
         );
 
         let expected_error = CheckerError::HashMismatch {
@@ -1093,6 +1131,54 @@ mod test {
             computed_hash,
         };
         assert_eq!(errors, vec![expected_error]);
+    }
+
+    /// An older chained root is skipped where it reaches an already-visited
+    /// area, but with hash checking the skipped node must still match the hash
+    /// its parent expects.
+    #[hash_mode]
+    #[test]
+    fn checker_verifies_hash_where_it_skips_a_visited_area<H: HashMode>() {
+        let memstore = MemStore::new(Vec::new());
+        let nodestore: NodeStore<Committed, _, H> =
+            NodeStore::new_empty_committed(memstore.into(), DeletedNodeTracking::Enabled);
+        let test_trie = gen_test_trie(&nodestore);
+        let mut visited = LinearAddressRangeSet::new(test_trie.high_watermark).unwrap();
+        let visit = |visited: &mut _, root_hash, hash_check| {
+            nodestore
+                .visit_trie(
+                    test_trie.root_address,
+                    root_hash,
+                    visited,
+                    None,
+                    hash_check,
+                    true,
+                )
+                .1
+        };
+
+        let (_, errors) = nodestore.visit_trie(
+            test_trie.root_address,
+            test_trie.root_hash.clone(),
+            &mut visited,
+            None,
+            true,
+            false,
+        );
+        assert_eq!(errors, vec![]);
+
+        // Revisiting with the right hash, or without hash checking, is fine.
+        assert_eq!(
+            visit(&mut visited, test_trie.root_hash.clone(), true),
+            vec![]
+        );
+        assert_eq!(visit(&mut visited, HashType::empty(), false), vec![]);
+
+        let errors = visit(&mut visited, HashType::empty(), true);
+        assert!(
+            matches!(errors.as_slice(), [CheckerError::HashMismatch { address, .. }] if *address == test_trie.root_address),
+            "{errors:?}"
+        );
     }
 
     #[hash_mode]
