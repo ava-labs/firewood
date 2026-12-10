@@ -2217,12 +2217,18 @@ mod test {
             "the third commit reused an area while every revision was still retained"
         );
 
-        // The third commit reaped the oldest revision, so the fourth fits in
-        // the area that the reap freed.
+        // The third commit reaped the oldest revision, which freed nothing. The
+        // fourth reaps the first revision after it is persisted, so it still
+        // grows the file and the fifth reuses the freed area.
         let fourth_watermark = commit(3);
+        assert!(
+            fourth_watermark > third_watermark,
+            "the fourth commit reused an area before its reap freed one"
+        );
+        let fifth_watermark = commit(4);
         assert_eq!(
-            fourth_watermark, third_watermark,
-            "the fourth commit grew the file instead of reusing the freed area"
+            fifth_watermark, fourth_watermark,
+            "the fifth commit grew the file instead of reusing the freed area"
         );
     }
 
