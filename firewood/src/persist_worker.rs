@@ -128,8 +128,8 @@ impl<H: HashMode> PersistWorker<H> {
         }
     }
 
-    /// Sends `committed` to the background thread for persistence. This call
-    /// blocks if the limit of unpersisted commits has been reached.
+    /// Sends `committed` and the revisions it expired to the background
+    /// thread. Blocks if the limit of unpersisted commits has been reached.
     ///
     /// ## Errors
     ///
@@ -142,35 +142,13 @@ impl<H: HashMode> PersistWorker<H> {
     pub(crate) fn submit_revision(
         &self,
         committed: CommittedRevision<H>,
+        reaps: Vec<NodeStore<Committed, FileBacked, H>>,
     ) -> Result<(), PersistError> {
         // BLOCKING: `push` will block the calling thread (i.e. the commit path) if all permits
         // are consumed — meaning the background persist thread has fallen behind. This is the
         // primary backpressure mechanism: excessive commit rates are slowed down here until the
         // persist loop catches up and releases permits via the `commit_not_full` condvar.
-        if self.shared.channel.push(committed).is_err() {
-            self.join_handle();
-            self.check_error()?;
-        }
-
-        Ok(())
-    }
-
-    /// Sends `nodestore` to the background thread for reaping if archival mode
-    /// is disabled. Otherwise, the `nodestore` is dropped.
-    ///
-    /// ## Errors
-    ///
-    /// Returns an error if the background thread has shut down or if it
-    /// exited due to an earlier failure.
-    ///
-    /// ## Panics
-    ///
-    /// Propagates any panic from the background thread.
-    pub(crate) fn reap(
-        &self,
-        nodestore: NodeStore<Committed, FileBacked, H>,
-    ) -> Result<(), PersistError> {
-        if self.shared.root_store.is_none() && self.shared.channel.reap(nodestore).is_err() {
+        if self.shared.channel.push(committed, reaps).is_err() {
             self.join_handle();
             self.check_error()?;
         }
@@ -279,29 +257,18 @@ impl<H> PersistChannel<H> {
         state.permits_available == state.max_permits.get()
     }
 
-    /// Enqueues `nodestore` for reaping.
+    /// Stores a committed revision with the revisions it expired and consumes
+    /// one permit. Blocks if all permits have been consumed until the
+    /// background thread releases them.
     ///
     /// ## Errors
     ///
     /// Returns an error if the channel has been shut down.
-    fn reap(&self, nodestore: NodeStore<Committed, FileBacked, H>) -> Result<(), PersistError> {
-        let mut state = self.state.lock();
-        if state.shutdown {
-            return Err(PersistError::Shutdown);
-        }
-        state.pending_reaps.push(nodestore);
-        self.persist_ready.notify_one();
-
-        Ok(())
-    }
-
-    /// Stores a committed revision and consumes one permit. Blocks if all
-    /// permits have been consumed until the background thread releases them.
-    ///
-    /// ## Errors
-    ///
-    /// Returns an error if the channel has been shut down.
-    fn push(&self, revision: CommittedRevision<H>) -> Result<(), PersistError> {
+    fn push(
+        &self,
+        revision: CommittedRevision<H>,
+        reaps: Vec<NodeStore<Committed, FileBacked, H>>,
+    ) -> Result<(), PersistError> {
         let mut state = self.state.lock();
         state.emit_permits();
 
@@ -320,6 +287,7 @@ impl<H> PersistChannel<H> {
         }
 
         state.latest_committed = Some(revision);
+        state.pending_reaps.extend(reaps);
         state.permits_available = state.permits_available.wrapping_sub(1);
 
         // Wake the persister once we reach the threshold.
@@ -330,7 +298,7 @@ impl<H> PersistChannel<H> {
     }
 
     /// Blocks until there is work to do, then returns a [`PersistDataGuard`]
-    /// containing the pending reaps and/or the latest committed revision.
+    /// containing the latest committed revision and the pending reaps.
     ///
     /// ## Errors
     ///
@@ -356,13 +324,9 @@ impl<H> PersistChannel<H> {
                         state.latest_committed.take(),
                     );
                 }
-                // Unblock even if we haven't met the threshold if there are pending reaps.
-                // Permits to release is set to 0, and committed revision is not taken.
-                if !state.pending_reaps.is_empty() {
-                    break (0, std::mem::take(&mut state.pending_reaps), None);
-                }
+                // Pending reaps wait for the next persist; see `event_loop`.
                 // BLOCKING: condvar wait. The background persist thread parks here when there is
-                // no work to do (permits above threshold, no pending reaps). It is woken by the
+                // no work to do (permits above threshold). It is woken by the
                 // commit thread via `persist_ready.notify_one()`. While parked the thread
                 // consumes no CPU, but wake latency from a sleeping SQPOLL thread (io-uring) or
                 // OS scheduler jitter can add a few microseconds of lag to each persist cycle.
@@ -445,8 +409,7 @@ struct PersistDataGuard<'a, H> {
     permits_to_release: u64,
     /// Expired node stores whose deleted nodes should be returned to free lists.
     pending_reaps: Vec<NodeStore<Committed, FileBacked, H>>,
-    /// The latest committed revision to persist, if the threshold was reached.
-    /// `None` when this cycle was triggered solely by pending reaps.
+    /// The latest committed revision to persist.
     latest_committed: Option<CommittedRevision<H>>,
 }
 
@@ -516,12 +479,14 @@ impl<H: HashMode> PersistLoop<H> {
         while let Ok(mut persist_data) = self.shared.channel.pop() {
             let cycle_start = std::time::Instant::now();
 
-            for nodestore in std::mem::take(&mut persist_data.pending_reaps) {
-                self.reap(nodestore)?;
-            }
-
+            // Persist before reaping, so expired revisions' nodes are freed
+            // only after a newer root is on disk.
             if let Some(revision) = persist_data.latest_committed.take() {
                 self.persist_revision(&revision)?;
+            }
+
+            for nodestore in std::mem::take(&mut persist_data.pending_reaps) {
+                self.reap(nodestore)?;
             }
 
             firewood_histogram!(cheap: PERSIST_CYCLE_DURATION_SECONDS)
@@ -536,6 +501,22 @@ impl<H: HashMode> PersistLoop<H> {
             self.persist_revision(&revision)?;
             firewood_histogram!(cheap: PERSIST_CYCLE_DURATION_SECONDS)
                 .record(cycle_start.elapsed().as_secs_f64());
+        }
+
+        // The last persist covers every pending reap.
+        let pending_reaps = std::mem::take(&mut self.shared.channel.state.lock().pending_reaps);
+        for nodestore in pending_reaps {
+            self.reap(nodestore)?;
+        }
+
+        // Every cycle reaps after its header write, so the free lists on disk
+        // are stale even when nothing was pending here.
+        if let Some(revision) = self.shared.persist_on_shutdown.get() {
+            self.shared
+                .header
+                .lock()
+                .flush_to(revision.storage().as_ref())
+                .map_err(|e| PersistError::FileIo(Arc::new(e)))?;
         }
 
         Ok(())
