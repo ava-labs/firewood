@@ -2342,6 +2342,57 @@ mod test {
         );
     }
 
+    /// A reopen recovers the revisions that were live before closing, through
+    /// the root footers, and not the ones that had expired.
+    #[hash_mode]
+    #[test]
+    fn test_reopen_recovers_live_revisions<H: HashMode>() {
+        // Ethereum mode only accepts 32-byte account keys.
+        const KEY: [u8; 32] = [1; 32];
+        let commit = |db: &TestDb<H>, value: u8| {
+            let proposal = db.propose([(KEY, [value])]).unwrap();
+            let hash = proposal.root_hash().unwrap();
+            proposal.commit().unwrap();
+            hash
+        };
+        let assert_live_from = |db: &TestDb<H>, hashes: &[TrieHash], first_live: usize| {
+            for (value, hash) in hashes.iter().enumerate() {
+                match db.revision(hash.clone()) {
+                    Ok(revision) => {
+                        assert!(
+                            value >= first_live,
+                            "expired revision {value} was recovered"
+                        );
+                        assert_eq!(*revision.val(KEY).unwrap().unwrap(), [value as u8]);
+                    }
+                    Err(api::Error::RevisionNotFound { .. }) => {
+                        assert!(
+                            value < first_live,
+                            "live revision {value} was not recovered"
+                        );
+                    }
+                    Err(e) => panic!("revision {value}: {e}"),
+                }
+            }
+            // The recovered revisions' deleted lists are empty, so the nodes
+            // they would have freed leak.
+            db.assert_check_clean_except_leaks();
+        };
+
+        // With four live revisions, six commits expire the first two.
+        let mut db = TestDb::<H>::new_with_config(config_with_max_revisions(4));
+        let mut hashes: Vec<_> = (0..6).map(|value| commit(&db, value)).collect();
+
+        // With room for more revisions, the next commit expires nothing. Its
+        // footer must still carry the recovered stop point forward.
+        db.dbconfig = config_with_max_revisions(8);
+        db = db.reopen();
+        assert_live_from(&db, &hashes, 2);
+        hashes.push(commit(&db, 6));
+        db = db.reopen();
+        assert_live_from(&db, &hashes, 2);
+    }
+
     #[hash_mode]
     #[test]
     #[expect(clippy::arithmetic_side_effects)]
@@ -3031,7 +3082,32 @@ mod test {
         }
     }
 
+    pub(super) fn config_with_max_revisions(max_revisions: usize) -> DbConfig {
+        DbConfig::builder()
+            .manager(
+                RevisionManagerConfig::builder()
+                    .max_revisions(max_revisions)
+                    .build(),
+            )
+            .build()
+    }
+
     impl<H: HashMode> TestDb<H> {
+        /// Asserts that the checker, with hash checking, finds nothing wrong
+        /// other than leaked areas.
+        pub fn assert_check_clean_except_leaks(&self) {
+            let errors: Vec<_> = self
+                .check(CheckOpt {
+                    hash_check: true,
+                    progress_bar: None,
+                })
+                .errors
+                .into_iter()
+                .filter(|e| !matches!(e, CheckerError::AreaLeaks(_)))
+                .collect();
+            assert_eq!(errors, []);
+        }
+
         pub fn new() -> Self {
             TestDb::new_with_config(DbConfig::builder().build())
         }
