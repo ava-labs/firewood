@@ -2393,6 +2393,100 @@ mod test {
         assert_live_from(&db, &hashes, 2);
     }
 
+    /// Commits `[value]` under a 32-byte key, which both hash modes accept,
+    /// and returns the new root hash.
+    fn commit_value<H: HashMode>(db: &TestDb<H>, value: u8) -> TrieHash {
+        let proposal = db.propose([([1u8; 32], [value])]).unwrap();
+        let hash = proposal.root_hash().unwrap();
+        proposal.commit().unwrap();
+        hash
+    }
+
+    /// The values, which are also the indexes, of the revisions in `hashes`
+    /// that `db` can open.
+    fn live_values<H: HashMode>(db: &TestDb<H>, hashes: &[TrieHash]) -> Vec<usize> {
+        hashes
+            .iter()
+            .enumerate()
+            .filter(|(_, hash)| db.revision((*hash).clone()).is_ok())
+            .map(|(value, _)| value)
+            .collect()
+    }
+
+    /// A revision that expires unpersisted frees the root of the persisted
+    /// revision before it, and a later root can reuse that area. Recovery
+    /// must still reach every persisted revision that was live.
+    #[hash_mode]
+    #[test]
+    fn test_reopen_recovers_past_a_reused_expired_root<H: HashMode>() {
+        use firewood_storage::HashedNodeReader as _;
+
+        let config = |max_revisions| {
+            DbConfig::builder()
+                .manager(
+                    RevisionManagerConfig::builder()
+                        .max_revisions(max_revisions)
+                        .max_persistence_gap(nonzero!(3u64))
+                        .build(),
+                )
+                .build()
+        };
+        // Returns the root address of each pair's second commit, the only one
+        // waiting after the pair persists.
+        let commit_pairs = |db: &TestDb<H>, hashes: &mut Vec<TrieHash>, pairs: &[[u8; 2]]| {
+            let mut persisted = Vec::new();
+            for &[first, second] in pairs {
+                hashes.push(commit_value(db, first));
+                hashes.push(commit_value(db, second));
+                db.wait_persisted();
+                persisted.push(db.manager.current_revision().root_address().unwrap());
+            }
+            persisted
+        };
+
+        let mut db = TestDb::<H>::new_with_config(config(4));
+        let mut hashes = Vec::new();
+        let revision_one_root = commit_pairs(&db, &mut hashes, &[[0, 1], [2, 3], [4, 5]])[0];
+        // Committing 6 expires revision 2, which was never persisted. Closing
+        // reaps it, which frees revision 1's root.
+        hashes.push(commit_value(&db, 6));
+        // With room for more revisions, nothing expires after the reopen, and
+        // the next roots reuse freed areas, revision 1's among them.
+        db.dbconfig = config(16);
+        db = db.reopen();
+        assert_eq!(live_values(&db, &hashes), [3, 5, 6]);
+
+        let later_roots = commit_pairs(&db, &mut hashes, &[[7, 8], [9, 10]]);
+        assert!(
+            later_roots.contains(&revision_one_root),
+            "no later root reused revision 1's area, so this test no longer covers the reuse"
+        );
+        db = db.reopen();
+        assert_eq!(live_values(&db, &hashes), [3, 5, 6, 8, 10]);
+        db.assert_check_clean_except_leaks();
+    }
+
+    /// Emptying the trie ends the root chain, since the header has no root to
+    /// link from, so a reopen recovers only the empty head. The next root
+    /// starts a new chain.
+    #[hash_mode]
+    #[test]
+    fn test_reopen_after_emptying_the_trie_recovers_only_the_head<H: HashMode>() {
+        let mut db = TestDb::<H>::new_with_config(config_with_max_revisions(8));
+        let mut hashes: Vec<_> = (0..3).map(|value| commit_value(&db, value)).collect();
+        db.propose([BatchOp::<_, [u8; 1]>::Delete { key: [1u8; 32] }])
+            .unwrap()
+            .commit()
+            .unwrap();
+
+        db = db.reopen();
+        assert_eq!(live_values(&db, &hashes), []);
+
+        hashes.extend((3..5).map(|value| commit_value(&db, value)));
+        db = db.reopen();
+        assert_eq!(live_values(&db, &hashes), [3, 4]);
+    }
+
     #[hash_mode]
     #[test]
     #[expect(clippy::arithmetic_side_effects)]
