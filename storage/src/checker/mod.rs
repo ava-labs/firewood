@@ -168,7 +168,8 @@ struct SubTrieMetadata {
     /// always present so the checker stays scheme-agnostic.
     has_peers: bool,
     /// Skip areas already visited. Older chained roots share subtrees with
-    /// newer ones, which were checked when first reached.
+    /// newer ones, which were checked when first reached. A skipped node gets
+    /// a weaker check; see [`NodeStore::visit_trie_helper`].
     skip_visited: bool,
 }
 
@@ -304,8 +305,20 @@ where
         check_area_aligned(subtrie_root_address, StoredAreaParent::TrieNode(parent))?;
 
         if skip_visited && visited.contains(subtrie_root_address) {
-            // The hash catches a pointer into the middle of a visited area,
-            // which the range set can't tell from an area start.
+            // A skipped node is checked only against the hash its parent
+            // stores, and only with hash checking. Without it, a pointer to
+            // any aligned address inside a visited area is accepted unread.
+            //
+            // The hash catches a corrupt pointer, but not a node crafted to
+            // match it:
+            // - one encoded at an aligned offset inside a visited area, such
+            //   as in a leaf's value, since the range set can't tell an area
+            //   start from an interior address;
+            // - one reached at a depth that makes its key invalid, since an
+            //   Ethereum storage node's hash doesn't depend on its depth.
+            //
+            // Closing these gaps means recording every visited node's start
+            // and depth, which costs far more memory than the range set.
             if hash_check {
                 let (node, _) = self
                     .read_node_with_num_bytes_from_disk(subtrie_root_address)
