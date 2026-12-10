@@ -1,0 +1,16 @@
+# gazelle:ignore
+#
+# Firewood's Rust target consumes this procedural-macro crate during compilation.
+
+load("@rules_rust//rust:defs.bzl", "rust_proc_macro")
+load("//:ffi_crate_deps.bzl", "CRATE_DEPS")
+
+rust_proc_macro(
+    name = "firewood-macros",
+    srcs = glob(["src/**/*.rs"]),
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    # The macro is internal to Firewood's Bazel targets.
+    visibility = ["//:__subpackages__"],
+    deps = CRATE_DEPS["firewood-macros"]["deps"],
+)

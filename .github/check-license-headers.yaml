@@ -57,6 +57,12 @@
       "**/*.snap",
       "rust-toolchain.toml",
       "rustfmt.toml",
+      "BUILD.bazel",
+      "**/BUILD.bazel",
+      "MODULE.bazel",
+      "MODULE.bazel.lock",
+      "Cargo.bazel.lock",
+      "ffi_crate_deps.bzl",
     ],
   }
 ]

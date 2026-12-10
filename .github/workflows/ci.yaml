@@ -28,6 +28,7 @@ jobs:
       - docs
       - ffi
       - firewood-ffi-compatibility-tests
+      - ffi-bazel
     runs-on: ubuntu-latest
     steps:
       - name: Fail unless all required jobs succeeded
@@ -203,6 +204,29 @@ jobs:
       - name: Check `go generate` for changes
         run: ./scripts/run-just.sh ci-check-go-generate
 
+  # Build and test ffi with bazel on the same platforms as the `ffi` job.
+  ffi-bazel:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-26]
+    steps:
+      # The pinned nightly provides Cargo's unstable --unit-graph, which the
+      # metadata and equivalence checks read. Nothing is compiled with Cargo.
+      - uses: $/.github/actions/setup-rust
+        with:
+          toolchain: pinned
+          cache: "false"
+      - uses: bazel-contrib/setup-bazel@0.15.0
+      - name: Check Bazel metadata
+        run: ./scripts/run-just.sh ci-check-bazel-metadata
+      - name: Check Cargo and Bazel Rust toolchains
+        run: ./scripts/run-just.sh ci-check-bazel-toolchain
+      - name: Check Bazel and Cargo compile settings
+        run: ./scripts/run-just.sh ci-check-bazel-cargo-equivalence
+      - name: Build and test Bazel FFI
+        run: ./scripts/run-just.sh ci-test-ffi-bazel
+
   ffi:
     needs: [build, ffi-check-go-generate]
     runs-on: ${{ matrix.os || 'ubuntu-latest' }}
@@ -216,6 +240,9 @@ jobs:
             os: macos-26
           - hash-mode: ethhash
             profile-key: debug-no-features
+          - hash-mode: ethhash
+            profile-key: debug-no-features
+            os: macos-26
     env:
       RUSTUP_TOOLCHAIN: stable
     steps:

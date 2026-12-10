@@ -7,6 +7,7 @@
     "**/*.md",
     "!CHANGELOG.md",
     "!target/**",
+    "!bazel-*/**",
     "!.github/**",
     "!.claude/**"
   ]

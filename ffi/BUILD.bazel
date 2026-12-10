@@ -1,0 +1,102 @@
+# gazelle:ignore
+#
+# The FFI crosses Rust, C, and Go boundaries. Keep these rules hand-written so
+# the Rust static library, C linker requirements, and published Go import path
+# stay in one reviewed definition.
+
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+load("@rules_cc//cc:defs.bzl", "cc_library")
+load("@rules_rust//rust:defs.bzl", "rust_static_library")
+load("//:ffi_crate_deps.bzl", "CRATE_DEPS")
+
+_HASH_MODES = [
+    "ethhash",
+    "firewood",
+]
+
+# Third-party dependencies come from Cargo's build plan; see ffi/bazel.md,
+# "Third-Party Crates".
+_RUST_FFI_DEPS = [
+    "//firewood:firewood",
+    "//metrics:firewood-metrics",
+    "//storage:firewood-storage",
+] + CRATE_DEPS["ffi"]["deps"]
+
+# The Rust static library leaves these system libraries for the final CGO link.
+_PLATFORM_LINKOPTS = select({
+    "@platforms//os:linux": [
+        "-lm",
+        "-ldl",
+        "-lpthread",
+    ],
+    "@platforms//os:macos": ["-lm"],
+    "//conditions:default": ["-lm"],
+})
+
+# Include the generated C header so CGO recompiles when the FFI ABI changes.
+_GO_SRCS = glob(
+    ["*.go"],
+    exclude = ["*_test.go"],
+) + ["firewood.h"]
+
+_GO_DEPS = [
+    "@com_github_prometheus_client_golang//prometheus",
+    "@com_github_prometheus_client_model//go",
+]
+
+# Build one runtime-selectable FFI library. Hash mode is a database setting, not
+# a Bazel or Cargo feature.
+rust_static_library(
+    name = "firewood_ffi_rust",
+    srcs = glob(["src/**/*.rs"]),
+    compile_data = ["README.md"],
+    crate_features = ["logger"],
+    # Match the Cargo crate name; it appears in log targets and symbol names.
+    crate_name = "firewood_ffi",
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    deps = _RUST_FFI_DEPS,
+)
+
+# Present the Rust archive and its generated C header as the CGO dependency.
+cc_library(
+    name = "firewood_ffi",
+    hdrs = ["firewood.h"],
+    linkopts = _PLATFORM_LINKOPTS,
+    visibility = ["//visibility:public"],
+    deps = [":firewood_ffi_rust"],
+)
+
+# Bazel consumers import the same path as ordinary Go consumers. Bazel replaces
+# only the implementation with the source-built archive.
+go_library(
+    name = "ffi",
+    srcs = _GO_SRCS,
+    cdeps = [":firewood_ffi"],
+    cgo = True,
+    importpath = "github.com/ava-labs/firewood-go/ffi",
+    visibility = ["//visibility:public"],
+    deps = _GO_DEPS,
+)
+
+# Match `just ci-test-ffi`: race detection, cgocheck2 (set on the Go SDK in
+# MODULE.bazel), and one run per runtime hash mode.
+[go_test(
+    name = "ffi_%s_test" % mode,
+    srcs = glob(["*_test.go"]),
+    embed = [":ffi"],
+    env = {"TEST_FIREWOOD_HASH_MODE": mode},
+    race = "on",
+    deps = [
+        "@com_github_prometheus_client_model//go",
+        "@com_github_stretchr_testify//assert",
+        "@com_github_stretchr_testify//require",
+        "@com_github_vmihailenco_msgpack_v5//:msgpack",
+        "@org_golang_x_sync//errgroup",
+    ],
+) for mode in _HASH_MODES]
+
+test_suite(
+    name = "ffi_test",
+    tests = [":ffi_%s_test" % mode for mode in _HASH_MODES],
+)

@@ -1,0 +1,29 @@
+# gazelle:ignore
+#
+# This crate is the Rust implementation behind the FFI. Keep its logger feature
+# aligned with the FFI target so logging dependencies resolve consistently.
+
+load("@rules_rust//rust:defs.bzl", "rust_library")
+load("//:ffi_crate_deps.bzl", "CRATE_DEPS")
+
+rust_library(
+    name = "firewood",
+    srcs = glob(["src/**/*.rs"]),
+    crate_features = [
+        "default",
+        "logger",
+    ],
+    crate_name = "firewood",
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    # rules_rust needs procedural macros separately from normal dependencies.
+    proc_macro_deps = [
+        "//firewood-macros",
+    ] + CRATE_DEPS["firewood"]["proc_macro_deps"],
+    # Only Firewood's Bazel targets use this implementation directly.
+    visibility = ["//:__subpackages__"],
+    deps = [
+        "//metrics:firewood-metrics",
+        "//storage:firewood-storage",
+    ] + CRATE_DEPS["firewood"]["deps"],
+)

@@ -2,6 +2,20 @@
 
 The FFI package provides a golang FFI layer for Firewood.
 
+## Table of Contents
+
+- [Usage](#usage)
+  - [Basic Usage](#basic-usage)
+  - [Configuration Options](#configuration-options)
+- [Building Firewood Golang FFI](#building-firewood-golang-ffi)
+  - [Local Development](#local-development)
+  - [Production Development Flow](#production-development-flow)
+  - [Bazel Source Builds](#bazel-source-builds)
+  - [Hash Mode](#hash-mode)
+- [Development](#development)
+  - [CGO Regeneration](#cgo-regeneration)
+  - [Testing](#testing)
+
 ## Usage
 
 ### Basic Usage
@@ -89,7 +103,16 @@ Firewood pushes the FFI source code and attached static libraries to [firewood-g
 
 This enables consumers to utilize it directly without forcing them to compile Firewood locally. Go programs running on supported architectures can utilize `firewood-go/ffi` just like any other dependency and select a hashing algorithm per database.
 
-To trigger this build, [attach-static-libs](../.github/workflows/attach-static-libs.yaml) supports triggers for both manual GitHub Actions and tags, so you can create a mirror branch/tag on [firewood-go](https://github.com/ava-labs/firewood-go) by either trigger a manual GitHub Action and selecting your branch or pushing a tag to Firewood.
+To trigger this build, [attach-static-libs](../.github/workflows/attach-static-libs.yaml) supports triggers for both manual GitHub Actions and tags, so you can create a mirror branch/tag on [firewood-go](https://github.com/ava-labs/firewood-go) by either triggering a manual GitHub Action and selecting your branch or pushing a tag to Firewood.
+
+### Bazel Source Builds
+
+Bazel consumers that need to build Firewood from source can depend on
+`@firewood//ffi:ffi`, which keeps the import path
+`github.com/ava-labs/firewood-go/ffi`. Ordinary Go builds are unaffected and
+continue to use the published module. See [Bazel Build of the Go FFI](bazel.md)
+for consumer setup, validation commands, and how the Bazel build compares with
+the Cargo build.
 
 ### Hash Mode
 

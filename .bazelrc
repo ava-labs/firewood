@@ -1,0 +1,9 @@
+common --enable_platform_specific_config
+
+# Bazel can auto-select gold, which is deprecated and has Rust linking bugs.
+# Override both the final CGO link and target/execution Rust linker invocations.
+build:linux --linkopt=-fuse-ld=bfd
+build:linux --@rules_rust//rust/settings:extra_rustc_flag=-Clink-arg=-fuse-ld=bfd
+build:linux --@rules_rust//rust/settings:extra_exec_rustc_flag=-Clink-arg=-fuse-ld=bfd
+
+try-import %workspace%/.bazelrc.local

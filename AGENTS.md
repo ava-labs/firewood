@@ -171,8 +171,10 @@ just prepush-lite
 ```
 
 That runs `ci-format`, `ci-check-todos`, clippy and tests for the single
-`debug-logger` profile, `ci-lint-markdown`, and `ci-docs`. Note that
-`ci-format` only *checks* formatting — run `just fmt` yourself to apply it.
+`debug-logger` profile, `ci-lint-markdown`, `ci-docs`, and the Bazel metadata
+and toolchain checks. Note that `ci-format` only *checks* formatting — run
+`just fmt` yourself to apply it. The Bazel checks need Bazelisk or Nix; see
+[Bazel Build of the Go FFI](./ffi/bazel.md).
 
 The full local matrix is available when a change warrants it — in particular
 when it touches the FFI, workspace dependencies, or code gated behind a feature
