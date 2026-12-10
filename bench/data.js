@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796800862965,
+  "lastUpdate": 1796886438974,
   "repoUrl": "https://github.com/ava-labs/firewood",
   "entries": {
     "C-Chain Reexecution with Firewood": [
@@ -11561,6 +11561,53 @@ window.BENCHMARK_DATA = {
           {
             "name": "BenchmarkReexecuteRange/[40000001,41000000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - block_accept_ms/ggas",
             "value": 6225.447695889163,
+            "unit": "block_accept_ms/ggas"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Neeraj",
+            "username": "Indian-boult",
+            "email": "64060864+Indian-boult@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "ab8703390da1e69cf7aa8889124f4b031805c06d",
+          "message": "test: drop the RevisionNotFound retry from the concurrent rebase test (#2476)\n\nFollow-up to #2455, from the review there.\n\n## Why this should be merged\n\n`test_concurrent_commit_with_rebase_no_freelist_corruption` retried\n`commit_with_rebase` on `RevisionNotFound`, because the proposal's\ncommitted parent could be reaped before the rebase looked it up, which\nis #2241. Since #2455 a proposal holds its committed parent and the\nrebase reads it from the proposal, so that error cannot come from this\npath any more. Keeping the retry would hide #2241 if it came back.\n\nThe docs for `test_empty_parent_rebase_after_reap` still described the\nsynthetic empty parent view and the reaped initial revision, both of\nwhich #2455 removed.\n\n## How this works\n\n- Each committer thread now proposes once and expects\n`commit_with_rebase` to succeed, with no retry.\n- The module doc, the test doc and two comments in\n`test_empty_parent_rebase_after_reap` now say that the proposal holds\nthe empty revision, so reaping stops there and the rebase diff runs\nagainst it.\n\n## How this was tested\n\n`cargo test -p firewood --lib db::tests::concurrent_rebase` passed 31\nruns in a row in both hash modes. I also ran `cargo fmt --check` and\nclippy on the debug-logger profile.\n\n## Breaking Changes\n\n- [ ] firewood\n- [ ] firewood-storage\n- [ ] firewood-ffi (C api)\n- [ ] firewood-go (Go api)\n- [ ] fwdctl\n\n---------\n\nCo-authored-by: Ron Kuris <ron.kuris@avalabs.org>\nCo-authored-by: rodrigo <77309055+RodrigoVillar@users.noreply.github.com>",
+          "timestamp": "2026-12-10T01:28:23Z",
+          "url": "https://github.com/ava-labs/firewood/commit/ab8703390da1e69cf7aa8889124f4b031805c06d"
+        },
+        "date": 1796886438361,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "BenchmarkReexecuteRange/[33000001,33500000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - mgas/s",
+            "value": 167.53789957222722,
+            "unit": "mgas/s"
+          },
+          {
+            "name": "BenchmarkReexecuteRange/[33000001,33500000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - ms/ggas",
+            "value": 5968.7987169069775,
+            "unit": "ms/ggas"
+          },
+          {
+            "name": "BenchmarkReexecuteRange/[33000001,33500000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - block_parse_ms/ggas",
+            "value": 73.61736257667695,
+            "unit": "block_parse_ms/ggas"
+          },
+          {
+            "name": "BenchmarkReexecuteRange/[33000001,33500000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - block_verify_ms/ggas",
+            "value": 3.543766934021224,
+            "unit": "block_verify_ms/ggas"
+          },
+          {
+            "name": "BenchmarkReexecuteRange/[33000001,33500000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - block_accept_ms/ggas",
+            "value": 5888.877793819894,
             "unit": "block_accept_ms/ggas"
           }
         ]
