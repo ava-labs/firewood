@@ -47,6 +47,7 @@ pub(crate) mod hash_algo;
 pub(crate) mod header;
 pub(crate) mod persist;
 pub(crate) mod primitives;
+pub(crate) mod root_chain;
 
 // Re-export types from alloc module
 pub use alloc::NodeAllocator;
@@ -86,6 +87,7 @@ pub use hash_algo::NodeHashAlgorithmTryFromIntError;
 pub use header::{CargoVersion, GitDescribe, NodeStoreHeader};
 pub use primitives::AreaIndex;
 pub use primitives::LinearAddress;
+pub use root_chain::RootChainError;
 use smallvec::SmallVec;
 
 use super::linear::WritableStorage;
@@ -234,6 +236,19 @@ impl<S: ReadableStorage, H: HashMode> NodeStore<Committed, S, H> {
     #[must_use]
     pub fn deleted_len(&self) -> usize {
         self.kind.deleted.len()
+    }
+
+    /// The commit sequence number, written to this revision's root footer.
+    #[must_use]
+    pub const fn seq(&self) -> u64 {
+        self.kind.seq
+    }
+
+    /// The sequence number of the newest expired revision at commit time,
+    /// written to this revision's root footer.
+    #[must_use]
+    pub const fn expired(&self) -> Option<u64> {
+        self.kind.expired
     }
 }
 
@@ -716,6 +731,8 @@ pub struct Committed {
     deleted: Box<[MaybePersistedNode]>,
     root: Option<Child>,
     id: CommittedId,
+    seq: u64,
+    expired: Option<u64>,
 }
 
 impl Default for Committed {
@@ -725,6 +742,8 @@ impl Default for Committed {
             deleted: Box::default(),
             root: None,
             id: CommittedId::next(),
+            seq: 0,
+            expired: None,
         }
     }
 }

@@ -121,6 +121,7 @@ pub use nodestore::Propose;
 pub use nodestore::Recon;
 pub use nodestore::Reconstructed;
 pub use nodestore::ReconstructionSource;
+pub use nodestore::RootChainError;
 pub use nodestore::RootReader;
 pub use nodestore::TrieReader;
 pub use nodestore::fix_account_storage_root_value;
@@ -465,6 +466,11 @@ pub enum CheckerError {
         parent: TrieNodeParent,
     },
 
+    /// The chain of roots linked from the head is broken
+    #[error("{0}")]
+    #[derive_where(skip_inner)]
+    RootChain(RootChainError),
+
     /// IO error
     #[error("IO error reading pointer stored at {parent:#x}: {error}")]
     #[derive_where(skip_inner)]
@@ -481,6 +487,7 @@ impl CheckerError {
         match self {
             CheckerError::InvalidDBSize { .. }
             | CheckerError::AreaLeaks(_)
+            | CheckerError::RootChain(_)
             | CheckerError::UnpersistedRoot => None,
             CheckerError::AreaOutOfBounds { parent, .. }
             | CheckerError::AreaIntersects { parent, .. }
