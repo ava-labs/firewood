@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796973018713,
+  "lastUpdate": 1796973781234,
   "repoUrl": "https://github.com/ava-labs/firewood",
   "entries": {
     "C-Chain Reexecution with Firewood": [
@@ -11702,6 +11702,53 @@ window.BENCHMARK_DATA = {
           {
             "name": "BenchmarkReexecuteRange/[33000001,33500000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - block_accept_ms/ggas",
             "value": 6042.087300608307,
+            "unit": "block_accept_ms/ggas"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Ron Kuris",
+            "username": "rkuris",
+            "email": "ron.kuris@avalabs.org"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "4d5eb81fd14b9aa8e15e8856c5494e3f25474f9a",
+          "message": "refactor(storage): let the checker skip subtrees it already visited (#2481)\n\n## Why this should be merged\n\nThe checker reports every node reached twice as an overlap, so it cannot\ncheck older revisions that share subtrees with the head. This prepares\nfor that.\n\n## How this works\n\nWith `skip_visited`, the walk stops at a node whose area was already\nvisited. With `--hash-check` that node's hash is still verified, which\nalso catches a pointer into the middle of a visited area. The head trie\npasses `false`, so results are unchanged.\n\n## How this was tested\n\nA new checker test revisits a trie with the right hash, without hash\nchecking, and with a wrong hash. Clippy and tests pass.\n\n## Breaking Changes\n\nNone\n\n<sub>Stack created with <a\nhref=\"https://github.com/github/gh-stack\">GitHub Stacks CLI</a> • <a\nhref=\"https://gh.io/stacks-feedback\">Give Feedback 💬</a></sub>",
+          "timestamp": "2026-12-10T21:05:21Z",
+          "url": "https://github.com/ava-labs/firewood/commit/4d5eb81fd14b9aa8e15e8856c5494e3f25474f9a"
+        },
+        "date": 1796973780212,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "BenchmarkReexecuteRange/[40000001,41000000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - mgas/s",
+            "value": 155.24753298421035,
+            "unit": "mgas/s"
+          },
+          {
+            "name": "BenchmarkReexecuteRange/[40000001,41000000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - ms/ggas",
+            "value": 6441.326189071915,
+            "unit": "ms/ggas"
+          },
+          {
+            "name": "BenchmarkReexecuteRange/[40000001,41000000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - block_parse_ms/ggas",
+            "value": 117.6379549805468,
+            "unit": "block_parse_ms/ggas"
+          },
+          {
+            "name": "BenchmarkReexecuteRange/[40000001,41000000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - block_verify_ms/ggas",
+            "value": 6.844752860834769,
+            "unit": "block_verify_ms/ggas"
+          },
+          {
+            "name": "BenchmarkReexecuteRange/[40000001,41000000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - block_accept_ms/ggas",
+            "value": 6311.918220346252,
             "unit": "block_accept_ms/ggas"
           }
         ]
