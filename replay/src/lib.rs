@@ -300,10 +300,11 @@ fn apply_operation<'db>(
                 .map(TrieHash::try_from)
                 .transpose()?;
             let computed = db.root_hash();
-            if computed != recorded {
-                return Err(ReplayError::RootHashMismatch { recorded, computed });
+            if computed == recorded {
+                Ok(returned_hash)
+            } else {
+                Err(ReplayError::RootHashMismatch { recorded, computed })
             }
-            Ok(computed.map(|hash| hash.as_ref().into()))
         }
     }
 }
