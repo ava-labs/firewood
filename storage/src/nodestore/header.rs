@@ -496,6 +496,26 @@ impl NodeStoreHeader {
         true
     }
 
+    /// The sequence number of the newest root written with a root footer.
+    #[must_use]
+    pub(crate) const fn last_seq(&self) -> Option<NonZeroU64> {
+        self.last_seq
+    }
+
+    /// Whether the root at `root_address` has a root footer.
+    #[must_use]
+    pub(crate) fn head_has_footer(&self) -> bool {
+        self.flags.head_has_footer()
+    }
+
+    /// Sets the head-has-footer flag without a `last_seq`, as only a corrupt
+    /// header can.
+    #[cfg(test)]
+    pub(crate) fn set_head_has_footer_without_seq(&mut self) {
+        self.flags.set_head_has_footer(true);
+        self.last_seq = None;
+    }
+
     /// Records that the root at `root_address` has a root footer with sequence
     /// number `seq`, which becomes `last_seq`, or with `None` that it has no
     /// footer, keeping `last_seq`.
