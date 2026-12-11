@@ -184,6 +184,29 @@ func TestMetricsFilteredByDBTag(t *testing.T) {
 	}
 }
 
+// TestOpenAndPersistMetricsCarryDBTag checks that metrics recorded while a
+// tagged database opens, and on the persist thread it starts, carry its tag.
+func TestOpenAndPersistMetricsCarryDBTag(t *testing.T) {
+	r := require.New(t)
+	ensureMetricsStarted(t)
+	const tag = "open_and_persist_tag"
+
+	db := newTestDatabase(t, WithMetricsTag(tag))
+	_, _, batch := kvForTest(10)
+	_, err := db.Update(batch)
+	r.NoError(err)
+	r.NoError(db.Close(t.Context()))
+
+	families, err := gatherForTag(tag)
+	r.NoError(err)
+	names := make(map[string]bool, len(families))
+	for _, family := range families {
+		names[family.GetName()] = true
+	}
+	r.True(names["firewood_revisions_limit"], "the gauge set while opening is not tagged")
+	r.True(names["firewood_nodes_allocated_total"], "the persist thread's counters are not tagged")
+}
+
 func TestMetricsFilterExcludesUntaggedDatabase(t *testing.T) {
 	r := require.New(t)
 	ensureMetricsStarted(t)
