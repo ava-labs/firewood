@@ -65,13 +65,6 @@ pub struct RootFooter {
 }
 
 impl RootFooter {
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "persisting roots writes footers in a later change"
-        )
-    )]
     pub(crate) fn write_to<T: ExtendableBytes>(&self, out: &mut T) {
         let distance = |older: u64| {
             debug_assert!(older < self.seq, "linked sequence numbers are older");
@@ -375,11 +368,12 @@ mod tests {
                     partial_path: Path::from([1]),
                     value: Box::new([value]),
                 }));
+                let seq = u64::from(value).saturating_mul(2).saturating_add(1);
                 head = ImmutableProposalNodeStore::try_from(proposal)
                     .unwrap()
                     .as_committed();
+                head.set_seq(seq);
                 head.persist(&mut header).unwrap();
-                let seq = u64::from(value).saturating_mul(2).saturating_add(1);
                 roots.push((head.root_address().unwrap(), head.root_hash().unwrap(), seq));
             }
 

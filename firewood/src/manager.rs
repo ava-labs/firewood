@@ -315,8 +315,10 @@ impl<H: HashMode> RevisionManager<H> {
 }
 
 impl<H: HashMode> RevisionManager<H> {
-    /// Returns `head` and the revisions linked from it, oldest first. In
-    /// archive mode the `RootStore` serves older revisions.
+    /// Returns `head` and the revisions linked from it, oldest first. `head`
+    /// takes its sequence number and expired revisions from its footer, so
+    /// the next commit continues the chain. In archive mode the `RootStore`
+    /// serves older revisions.
     fn recover_revisions(
         mut head: NodeStore<Committed, FileBacked, H>,
         header: &mut NodeStoreHeader,
@@ -432,15 +434,19 @@ impl<H: HashMode> RevisionManager<H> {
             return Ok(Arc::clone(current_revision));
         }
 
-        let committed = proposal.as_committed();
+        let mut committed = proposal.as_committed();
 
         firewood_gauge!(DELETED_LIST_LEN).set_integer(committed.deleted_len());
 
         // Revision reaping: when we exceed max_revisions, remove the oldest revision from memory
-        // and send it to the `PersistWorker` with this revision.
+        // and send it to the `PersistWorker` with this revision, which marks
+        // it expired.
         // If you crash after freeing some of these, then the free list will point to nodes that are not actually free.
         // TODO(rkuris): Handle the case where we get something off the free list that is not free
         let mut reaps = Vec::new();
+        // The latest revision carries the newest expired revision forward.
+        let mut expired = current_revision.expired();
+        let seq = current_revision.seq().saturating_add(1);
         while revisions.len() >= self.max_revisions {
             let oldest = revisions.pop_front().expect("must be present");
             let oldest_hash = oldest.root_hash().or_else(H::default_root_hash);
@@ -455,9 +461,14 @@ impl<H: HashMode> RevisionManager<H> {
             // The warning in the docs for `Arc::try_unwrap` does not apply here
             // because `original` is retained and not immediately dropped.
             match Arc::try_unwrap(oldest) {
-                // Archive mode tracks no deleted nodes, so there is nothing to free.
-                Ok(oldest) if oldest.deleted_len() == 0 => {}
-                Ok(oldest) => reaps.push(oldest),
+                Ok(oldest) => {
+                    // Persisted or not, it is now the newest expired revision.
+                    expired = Some(oldest.seq());
+                    // Archive mode tracks no deleted nodes, so there is nothing to free.
+                    if oldest.deleted_len() != 0 {
+                        reaps.push(oldest);
+                    }
+                }
                 Err(original) => {
                     warn!("Oldest revision could not be reaped; still referenced");
                     revisions.push_front(original);
@@ -465,6 +476,9 @@ impl<H: HashMode> RevisionManager<H> {
                 }
             }
         }
+
+        committed.set_seq(seq);
+        committed.set_expired(expired);
 
         // Signal to the `PersistWorker` to persist this revision.
         let committed: CommittedRevision<H> = committed.into();

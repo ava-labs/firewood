@@ -88,6 +88,7 @@ pub use header::{CargoVersion, GitDescribe, NodeStoreHeader};
 pub use primitives::AreaIndex;
 pub use primitives::LinearAddress;
 pub use root_chain::RootChainError;
+pub(crate) use root_chain::RootFooter;
 use smallvec::SmallVec;
 
 use super::linear::WritableStorage;
@@ -249,6 +250,18 @@ impl<S: ReadableStorage, H: HashMode> NodeStore<Committed, S, H> {
     #[must_use]
     pub const fn expired(&self) -> Option<u64> {
         self.kind.expired
+    }
+
+    /// Records the commit sequence number. Taking `&mut self` limits this to
+    /// before the revision is shared.
+    pub const fn set_seq(&mut self, seq: u64) {
+        self.kind.seq = seq;
+    }
+
+    /// Records the newest expired revision's sequence number. Taking
+    /// `&mut self` limits this to before the revision is shared.
+    pub const fn set_expired(&mut self, expired: Option<u64>) {
+        self.kind.expired = expired;
     }
 }
 

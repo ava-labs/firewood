@@ -109,7 +109,11 @@ fn into_committed<H: HashMode>(
     merkle: Merkle<ImmutableProposalNodeStore<MemStore, H>>,
     header: &mut NodeStoreHeader,
 ) -> Merkle<NodeStore<Committed, MemStore, H>> {
-    let ns = merkle.into_inner().as_committed();
+    // A persisted root links to the one before it, so sequence numbers
+    // must increase, as the revision manager makes them.
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let mut ns = merkle.into_inner().as_committed();
+    ns.set_seq(SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
     ns.persist(header).unwrap();
     ns.into()
 }

@@ -479,8 +479,9 @@ impl<H: HashMode> PersistLoop<H> {
         while let Ok(mut persist_data) = self.shared.channel.pop() {
             let cycle_start = std::time::Instant::now();
 
-            // Persist before reaping, so expired revisions' nodes are freed
-            // only after a newer root is on disk.
+            // Persist before reaping: once this revision's root footer marks
+            // the pending reaps expired, recovery never walks into their
+            // freed nodes.
             if let Some(revision) = persist_data.latest_committed.take() {
                 self.persist_revision(&revision)?;
             }
