@@ -151,6 +151,9 @@ pub(crate) struct RevisionManager<H> {
     /// Maps root hash to the corresponding committed revision for O(1) lookup
     /// performance. This allows efficient retrieval of revisions without
     /// scanning through the `in_memory_revisions` queue.
+    ///
+    /// Reaping removes an expired revision from this index even when a
+    /// reference keeps it in `in_memory_revisions`, so new callers cannot fetch it.
     by_hash: RwLock<HashMap<TrieHash, CommittedRevision<H>>>,
 
     /// Active proposals that have not yet been committed.

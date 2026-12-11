@@ -2271,6 +2271,50 @@ mod test {
         );
     }
 
+    #[test]
+    fn test_reopen_reuses_freed_areas() {
+        let cfg = DbConfig::builder()
+            .manager(RevisionManagerConfig::builder().max_revisions(2).build())
+            .build();
+        let mut db = TestDb::<MerkleDbHash>::new_with_config(cfg);
+        let keys: Vec<[u8; 32]> = (0u8..4).map(|k| [k; 32]).collect();
+
+        let commit = |db: &TestDb<MerkleDbHash>, batch: Vec<BatchOp<[u8; 32], [u8; 1]>>| {
+            db.propose(batch).unwrap().commit().unwrap();
+            db.manager.wait_persisted();
+            let report = db.check(CheckOpt {
+                hash_check: false,
+                progress_bar: None,
+            });
+            let errors: Vec<_> = report
+                .errors
+                .into_iter()
+                .filter(|e| !matches!(e, CheckerError::AreaLeaks(_)))
+                .collect();
+            assert_eq!(errors, []);
+            report.db_stats.high_watermark
+        };
+        let put_all = |value: u8| {
+            keys.iter()
+                .map(|&key| BatchOp::Put {
+                    key,
+                    value: [value],
+                })
+                .collect()
+        };
+        let delete_all = || keys.iter().map(|&key| BatchOp::Delete { key }).collect();
+
+        // Two insert/delete cycles leave the first cycle's nodes free after reaping.
+        commit(&db, put_all(0));
+        commit(&db, delete_all());
+        commit(&db, put_all(1));
+        let before_reopen = commit(&db, delete_all());
+
+        db = db.reopen();
+        let after_reopen = commit(&db, put_all(2));
+        assert_eq!(after_reopen, before_reopen);
+    }
+
     #[hash_mode]
     #[test]
     #[expect(clippy::arithmetic_side_effects)]

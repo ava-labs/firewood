@@ -142,11 +142,7 @@ impl<S: ReadableStorage, H: HashMode> NodeStore<Committed, S, H> {
         deleted_node_tracking: DeletedNodeTracking,
     ) -> Result<Self, FileIoError> {
         let mut nodestore = Self {
-            kind: Committed {
-                deleted: Box::default(),
-                root: None,
-                id: CommittedId::next(),
-            },
+            kind: Committed::default(),
             storage,
             must_recompute_storage_hash: header.must_recompute_storage_hash(),
             deleted_node_tracking,
@@ -180,11 +176,7 @@ impl<S: ReadableStorage, H: HashMode> NodeStore<Committed, S, H> {
     ) -> Self {
         Self {
             storage,
-            kind: Committed {
-                deleted: Box::default(),
-                root: None,
-                id: CommittedId::next(),
-            },
+            kind: Committed::default(),
             // Fresh in-memory store: writes go through current code, which
             // persists correct storageRoots at hash time, so proofs do not
             // need to recompute them.
@@ -216,11 +208,7 @@ impl<S: ReadableStorage, H: HashMode> NodeStore<Committed, S, H> {
         let header = NodeStoreHeader::read_from_storage(&*storage, H::ALGORITHM)?;
         // first construct a nodestore without a root
         let mut nodestore = NodeStore {
-            kind: Committed {
-                deleted: Box::default(),
-                root: None,
-                id: CommittedId::next(),
-            },
+            kind: Committed::default(),
             storage,
             must_recompute_storage_hash: header.must_recompute_storage_hash(),
             deleted_node_tracking,
@@ -739,6 +727,17 @@ pub struct Committed {
     id: CommittedId,
 }
 
+impl Default for Committed {
+    /// An empty revision with a fresh [`CommittedId`].
+    fn default() -> Self {
+        Self {
+            deleted: Box::default(),
+            root: None,
+            id: CommittedId::next(),
+        }
+    }
+}
+
 /// The revision a proposal was built on.
 ///
 /// A proposal shares every node it did not change with its parent, by disk
@@ -1193,7 +1192,7 @@ impl<S: WritableStorage, H: HashMode> ImmutableProposalNodeStore<S, H> {
             kind: Committed {
                 deleted: self.kind.deleted.clone(),
                 root: self.kind.root.clone(),
-                id: CommittedId::next(),
+                ..Committed::default()
             },
             storage: self.storage.clone(),
             must_recompute_storage_hash: self.must_recompute_storage_hash,
