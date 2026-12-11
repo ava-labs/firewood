@@ -39,6 +39,7 @@ use firewood_storage::NodeStore;
 use firewood_storage::NodeStoreHeader;
 use firewood_storage::RootStore;
 use firewood_storage::TrieHash;
+use firewood_storage::logger::info;
 use firewood_storage::logger::trace;
 use firewood_storage::logger::warn;
 use nonzero_ext::nonzero;
@@ -232,7 +233,7 @@ impl<H: HashMode> RevisionManager<H> {
         fb.lock()?;
 
         let storage = Arc::new(fb);
-        let header = match NodeStoreHeader::read_from_storage(storage.as_ref(), H::ALGORITHM) {
+        let mut header = match NodeStoreHeader::read_from_storage(storage.as_ref(), H::ALGORITHM) {
             Ok(header) => header,
             Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => {
                 // Empty file - create a new header for a fresh database
@@ -246,11 +247,12 @@ impl<H: HashMode> RevisionManager<H> {
         } else {
             DeletedNodeTracking::Enabled
         };
-        let nodestore = Arc::new(NodeStore::open(
-            &header,
-            storage.clone(),
-            deleted_node_tracking,
-        )?);
+        let nodestore = NodeStore::open(&header, storage.clone(), deleted_node_tracking)?;
+        if header.upgrade_to_v2(nodestore.root_hash()) {
+            header.flush_to(storage.as_ref())?;
+            info!("upgraded database header to firewood-v2");
+        }
+        let nodestore = Arc::new(nodestore);
         let root_store = config
             .root_store
             .then(|| {
