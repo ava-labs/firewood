@@ -590,6 +590,9 @@ mod tests {
 
         // Action + check: replay rejects the log instead of reporting the forged hash.
         let result = replay_from_reader(Cursor::new(buf), db.as_ref(), None);
-        assert!(result.is_err());
+        assert!(
+            matches!(result, Err(ReplayError::RootHashMismatch { .. })),
+            "expected RootHashMismatch, got {result:?}"
+        );
     }
 }
