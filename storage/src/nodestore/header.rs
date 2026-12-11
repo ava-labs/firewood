@@ -495,10 +495,6 @@ impl NodeStoreHeader {
     /// Returns the sequence number in the root footer of the root at
     /// `root_address`, or `None` if that root has no footer.
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "recovering revisions reads it in a later change")
-    )]
     pub(crate) fn head_footer_seq(&self) -> Option<u64> {
         (self.version.is_v2() && self.flags.head_has_footer()).then_some(self.head_seq)
     }
