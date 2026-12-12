@@ -589,7 +589,6 @@ mod tests {
         ];
         let buf = serialize_log(&ReplayLog::new(ops));
 
-        // Action + check: replay rejects the log instead of reporting the forged hash.
         let result = replay_from_reader(Cursor::new(buf), db.as_ref(), None);
         assert!(
             matches!(result, Err(ReplayError::RootHashMismatch { .. })),
