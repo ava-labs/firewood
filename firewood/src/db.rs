@@ -340,18 +340,6 @@ impl<H: HashMode> Db<H> {
         Ok(db)
     }
 
-    /// Synchronously get an opaque handle to a committed historical revision.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`api::Error::RevisionNotFound`] if `root_hash` does not identify
-    /// an available committed revision.
-    pub fn committed_view(&self, root_hash: HashKey) -> Result<ReconstructibleView, api::Error> {
-        Ok(ReconstructibleView {
-            nodestore: self.manager.revision(root_hash)?,
-        })
-    }
-
     /// Synchronously get an opaque handle to the proposal or committed revision
     /// with `root_hash`, looked up in the same order as [`Db::view`].
     ///
@@ -1302,10 +1290,10 @@ mod test {
         serial_proposal.commit().unwrap();
 
         let parallel_historical = parallel_db
-            .committed_view(parallel_db.root_hash().unwrap())
+            .reconstructible_view(parallel_db.root_hash().unwrap())
             .unwrap();
         let serial_historical = serial_db
-            .committed_view(serial_db.root_hash().unwrap())
+            .reconstructible_view(serial_db.root_hash().unwrap())
             .unwrap();
 
         let reconstruct_batch = vec![
@@ -1435,7 +1423,7 @@ mod test {
         initial.commit().unwrap();
 
         let historical_hash = db.root_hash().unwrap();
-        let historical = db.committed_view(historical_hash).unwrap();
+        let historical = db.reconstructible_view(historical_hash).unwrap();
 
         let reconstructed = db
             .reconstruct_from_view(
@@ -1462,7 +1450,7 @@ mod test {
 
     #[hash_mode]
     #[test]
-    fn test_reconstruct_from_committed_view_uses_requested_revision<H: HashMode>() {
+    fn test_reconstruct_from_view_uses_requested_revision<H: HashMode>() {
         let db = TestDb::<H>::new();
         let key = b"k";
         let historical_value = b"historical";
@@ -1485,7 +1473,7 @@ mod test {
         .commit()
         .unwrap();
 
-        let historical = db.committed_view(historical_hash).unwrap();
+        let historical = db.reconstructible_view(historical_hash).unwrap();
         let reconstructed = db
             .reconstruct_from_view(&historical, Vec::<BatchOp<&[u8], &[u8]>>::new())
             .unwrap();
@@ -1515,7 +1503,7 @@ mod test {
             .unwrap();
         initial.commit().unwrap();
         let historical_hash = db.root_hash().unwrap();
-        let historical = db.committed_view(historical_hash).unwrap();
+        let historical = db.reconstructible_view(historical_hash).unwrap();
 
         // Build a reconstructed view on top of the historical revision.
         let original = db
@@ -1574,7 +1562,7 @@ mod test {
             .unwrap();
         initial.commit().unwrap();
         let historical_hash = db.root_hash().unwrap();
-        let historical = db.committed_view(historical_hash).unwrap();
+        let historical = db.reconstructible_view(historical_hash).unwrap();
 
         // Build a reconstructed view on top of the historical revision.
         let original = db
@@ -1607,7 +1595,7 @@ mod test {
         initial.commit().unwrap();
 
         let historical_hash = db.root_hash().unwrap();
-        let historical = db.committed_view(historical_hash).unwrap();
+        let historical = db.reconstructible_view(historical_hash).unwrap();
 
         let original = db
             .reconstruct_from_view(&historical, Vec::<BatchOp<&[u8], &[u8]>>::new())

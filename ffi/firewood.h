@@ -3047,7 +3047,7 @@ struct ReconstructedResult fwd_reconstruct_on_reconstructed(struct Reconstructed
                                                             BorrowedBatchOps values);
 
 /**
- * Reconstructs a batch of operations on top of a revision, committed or proposed.
+ * Reconstructs a batch of operations on top of a revision.
  *
  * # Arguments
  *

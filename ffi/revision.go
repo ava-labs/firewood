@@ -105,9 +105,7 @@ func (r *Revision) Iter(key []byte) (*Iterator, error) {
 }
 
 // Reconstruct applies a batch of operations on top of this revision, returning
-// a [Reconstructed] view. This works whether the revision was opened on a
-// committed root or on a proposal's root, and whether or not that proposal has
-// since been committed.
+// a [Reconstructed] view.
 //
 // The returned view is not committed to the database and is not visible via
 // [Database.Revision] or [Database.Root].

@@ -554,7 +554,7 @@ pub extern "C" fn fwd_propose_on_proposal<'db>(
     result
 }
 
-/// Reconstructs a batch of operations on top of a revision, committed or proposed.
+/// Reconstructs a batch of operations on top of a revision.
 ///
 /// # Arguments
 ///

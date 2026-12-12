@@ -261,7 +261,7 @@ impl DatabaseHandle {
         })
     }
 
-    /// Reconstructs a view on top of an existing revision or proposal.
+    /// Reconstructs a view on top of an existing revision.
     ///
     /// # Errors
     ///
