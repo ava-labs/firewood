@@ -484,12 +484,11 @@ where
     NodeStore<T, S, H>: TrieReader,
     Self: Sized,
 {
-    /// Create a mutable reconstruction child from a committed or reconstructed parent.
+    /// Create a mutable reconstruction child from a committed revision, an
+    /// immutable proposal, or a reconstructed parent.
     ///
-    /// This constructor is restricted to [`Committed`] and [`Reconstructed`] nodestores
-    /// via the [`ReconstructionSource`] bound, preventing reconstruction from proposals.
-    /// The caller's `Arc` is used (or its anchor inherited) to pin the committed
-    /// revision against reaping for the lifetime of the resulting view.
+    /// The [`ReconstructionSource`] bound picks the committed revision to pin
+    /// against reaping for the lifetime of the resulting view.
     ///
     /// # Errors
     ///
@@ -583,9 +582,9 @@ impl<T> TrieReader for T where T: NodeReader + RootReader {}
 
 /// Trait for nodestore states that can serve as the source for reconstruction.
 ///
-/// Only [`Committed`] and [`Reconstructed`] implement this trait. Proposals
-/// ([`Arc<ImmutableProposal>`] and [`Mutable<Propose>`]) are excluded because
-/// reconstruction chains should only branch from persisted or already-reconstructed state.
+/// [`Committed`], [`Arc<ImmutableProposal>`] and [`Reconstructed`] implement
+/// this trait. A [`Mutable<Propose>`] does not, because its nodes are not
+/// hashed yet.
 ///
 /// The associated [`committed_anchor`](Self::committed_anchor) method extracts
 /// (or clones) the committed revision that should be pinned by any derived
@@ -603,6 +602,16 @@ pub trait ReconstructionSource<S, H> {
 impl<S: ReadableStorage, H> ReconstructionSource<S, H> for Committed {
     fn committed_anchor(arc: &Arc<NodeStore<Self, S, H>>) -> Arc<NodeStore<Committed, S, H>> {
         Arc::clone(arc)
+    }
+}
+
+/// A proposal pins the committed revision at the bottom of its parent chain.
+/// Reaping stops at the oldest revision something still holds, so that
+/// revision also keeps the revision the proposal commits into, and every node
+/// the proposal shares with either one.
+impl<S: ReadableStorage, H> ReconstructionSource<S, H> for Arc<ImmutableProposal<S, H>> {
+    fn committed_anchor(arc: &Arc<NodeStore<Self, S, H>>) -> Arc<NodeStore<Committed, S, H>> {
+        arc.kind.committed_ancestor()
     }
 }
 
@@ -831,6 +840,18 @@ impl<S, H> ImmutableProposal<S, H> {
         }
     }
 
+    /// Returns the committed revision at the bottom of this proposal's parent
+    /// chain.
+    fn committed_ancestor(&self) -> Arc<CommittedNodeStore<S, H>> {
+        let mut parent = self.parent.lock().clone();
+        loop {
+            match parent {
+                NodeStoreParent::Committed(committed) => return committed,
+                NodeStoreParent::Proposed(proposal) => parent = proposal.parent.lock().clone(),
+            }
+        }
+    }
+
     /// Reparents `self` onto `committed` when its parent is `committing`, a
     /// proposal that just committed. `committed` is the revision `committing`
     /// now lives in.
@@ -868,8 +889,8 @@ impl<S, H> ImmutableProposal<S, H> {
 ///
 /// # Reconstruction lifecycle
 ///
-/// 1. Create a [`Mutable<Recon>`] from a [Committed] or [`Reconstructed`] parent
-///    using [`NodeStore::reconstruction_child`].
+/// 1. Create a [`Mutable<Recon>`] from a [Committed], [`Arc<ImmutableProposal>`] or
+///    [`Reconstructed`] parent using [`NodeStore::reconstruction_child`].
 /// 2. Apply batch operations to the mutable reconstruction via `Merkle` insert/remove.
 /// 3. Convert to [`Reconstructed`] via [`From`]. The resulting view supports reads and lazy hashing.
 /// 4. Chain further reconstructions: convert back to [`Mutable<Recon>`] via [`From`] and repeat.

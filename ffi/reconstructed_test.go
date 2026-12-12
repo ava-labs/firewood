@@ -61,6 +61,56 @@ func TestRevisionReconstructReadsAndChains(t *testing.T) {
 	}
 }
 
+// TestRevisionOfProposalReconstructs opens a [Revision] on a proposal's root
+// and reconstructs from it before and after the proposal commits.
+func TestRevisionOfProposalReconstructs(t *testing.T) {
+	r := require.New(t)
+	db := newTestDatabase(t)
+
+	key := []byte("key")
+	original := []byte("original")
+	updated := []byte("updated")
+	reconstructedValue := []byte("reconstructed")
+
+	// Create an initial proposal and get its revision.
+	proposal, err := db.Propose([]BatchOp{Put(key, original)})
+	r.NoError(err)
+	rev, err := db.Revision(proposal.Root())
+	r.NoError(err)
+	t.Cleanup(func() { r.NoError(rev.Drop()) })
+
+	// An empty reconstruction has the proposal's root, even before commit.
+	reconstructed, err := rev.Reconstruct(nil)
+	r.NoError(err)
+	t.Cleanup(func() { r.NoError(reconstructed.Drop()) })
+	r.Equal(proposal.Root(), reconstructed.Root())
+
+	// Later commits do not change the reconstructed snapshot.
+	r.NoError(proposal.Commit())
+	_, err = db.Update([]BatchOp{Put(key, updated)})
+	r.NoError(err)
+	got, err := reconstructed.Get(key)
+	r.NoError(err)
+	r.Equal(original, got)
+
+	// The revision can still start a reconstruction after the proposal commits.
+	afterCommit, err := rev.Reconstruct(nil)
+	r.NoError(err)
+	t.Cleanup(func() { r.NoError(afterCommit.Drop()) })
+	got, err = afterCommit.Get(key)
+	r.NoError(err)
+	r.Equal(original, got)
+
+	// Changing the reconstruction does not change the committed database.
+	r.NoError(reconstructed.Reconstruct([]BatchOp{Put(key, reconstructedValue)}))
+	got, err = reconstructed.Get(key)
+	r.NoError(err)
+	r.Equal(reconstructedValue, got)
+	got, err = db.Get(key)
+	r.NoError(err)
+	r.Equal(updated, got)
+}
+
 func BenchmarkReconstructFromRevision(b *testing.B) {
 	r := require.New(b)
 	db := newTestDatabase(b)

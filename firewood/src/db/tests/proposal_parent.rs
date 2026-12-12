@@ -11,8 +11,10 @@ use firewood_macros::hash_mode;
 use firewood_storage::EthHash;
 use firewood_storage::HashMode;
 use firewood_storage::MerkleDbHash;
+use firewood_storage::TrieHash;
 
 use super::TestDb;
+use crate::api::ArcDynDbView;
 use crate::api::BatchOp;
 use crate::api::Db as _;
 use crate::api::DbView as _;
@@ -261,6 +263,123 @@ fn reaping_resumes_once_the_proposal_is_dropped<H: HashMode>() {
     );
 
     drop(proposal);
+    // The manager drops its own reference to an abandoned proposal after the
+    // next commit, so the one after that reaps.
+    for tag in [10, 11] {
+        db.propose(put_extra(tag)).unwrap().commit().unwrap();
+    }
+    assert!(db.manager.in_memory_revision_count() <= MAX_REVISIONS);
+}
+
+/// Root hash of a fresh database holding the seeded keys and `extras`.
+fn expected_root<H: HashMode>(extras: &[u8]) -> TrieHash {
+    let db = TestDb::<H>::new();
+    let mut batch = rewrite_all(0);
+    batch.extend(extras.iter().flat_map(|&tag| put_extra(tag)));
+    db.propose(batch).unwrap().commit().unwrap();
+    db.root_hash().expect("the trie is not empty")
+}
+
+/// Asserts that `view` holds the seeded keys and exactly `extras` besides,
+/// and hashes like a database written from scratch with the same contents.
+fn assert_seed_and_extras<H: HashMode>(view: &ArcDynDbView, extras: &[u8]) {
+    assert_seed(|k| view.val(k).unwrap().map(|v| v.to_vec()));
+    for tag in 0..=u8::MAX {
+        let expected = extras.contains(&tag).then(|| value(tag, 0));
+        assert_eq!(
+            view.val(&extra(tag)).unwrap().map(|v| v.to_vec()),
+            expected,
+            "extra key {tag}"
+        );
+    }
+    assert_eq!(view.root_hash(), Some(expected_root::<H>(extras)));
+}
+
+#[hash_mode]
+#[test]
+fn reconstruction_from_a_proposal_reads_after_its_parent_is_reaped<H: HashMode>() {
+    let db = seeded::<H>();
+    let proposal = db.propose(put_extra(1)).unwrap();
+    let source = db
+        .reconstructible_view(proposal.root_hash().unwrap())
+        .unwrap();
+    drop(proposal);
+
+    commit_rounds(&db);
+
+    let reconstructed = db.reconstruct_from_view(&source, put_extra(2)).unwrap();
+    assert_seed_and_extras::<H>(&reconstructed.view(), &[1, 2]);
+}
+
+#[hash_mode]
+#[test]
+fn reconstruction_from_a_committed_proposal_reads_after_reaping<H: HashMode>() {
+    let db = seeded::<H>();
+    let proposal = db.propose(put_extra(1)).unwrap();
+    let source = db
+        .reconstructible_view(proposal.root_hash().unwrap())
+        .unwrap();
+    proposal.commit().unwrap();
+
+    commit_rounds(&db);
+
+    let reconstructed = db.reconstruct_from_view(&source, put_extra(2)).unwrap();
+    assert_seed_and_extras::<H>(&reconstructed.view(), &[1, 2]);
+}
+
+#[hash_mode]
+#[test]
+fn reconstruction_from_a_child_proposal_reads_after_reaping<H: HashMode>() {
+    let db = seeded::<H>();
+    let parent = db.propose(put_extra(1)).unwrap();
+    let child = parent.propose(put_extra(2)).unwrap();
+    let source = db.reconstructible_view(child.root_hash().unwrap()).unwrap();
+    drop(child);
+    drop(parent);
+
+    commit_rounds(&db);
+
+    let reconstructed = db.reconstruct_from_view(&source, put_extra(3)).unwrap();
+    assert_seed_and_extras::<H>(&reconstructed.view(), &[1, 2, 3]);
+}
+
+#[hash_mode]
+#[test]
+fn reconstruction_from_a_proposal_leaves_the_proposal_unchanged<H: HashMode>() {
+    let db = seeded::<H>();
+    let proposal = db.propose(put_extra(1)).unwrap();
+    let source = db
+        .reconstructible_view(proposal.root_hash().unwrap())
+        .unwrap();
+
+    let reconstructed = db.reconstruct_from_view(&source, put_extra(2)).unwrap();
+    assert_seed_and_extras::<H>(&reconstructed.view(), &[1, 2]);
+
+    assert_seed_and_extras::<H>(&source.view(), &[1]);
+    proposal.commit().unwrap();
+    assert_eq!(db.root_hash(), Some(expected_root::<H>(&[1])));
+}
+
+#[hash_mode]
+#[test]
+fn reconstruction_from_a_proposal_holds_reaping_until_dropped<H: HashMode>() {
+    let db = seeded::<H>();
+    let proposal = db.propose(put_extra(1)).unwrap();
+    let source = db
+        .reconstructible_view(proposal.root_hash().unwrap())
+        .unwrap();
+    let reconstructed = db.reconstruct_from_view(&source, put_extra(2)).unwrap();
+    drop(proposal);
+    drop(source);
+
+    commit_rounds(&db);
+    assert!(
+        db.manager.in_memory_revision_count() > MAX_REVISIONS,
+        "precondition: the reconstruction must hold reaping"
+    );
+    assert_seed_and_extras::<H>(&reconstructed.view(), &[1, 2]);
+
+    drop(reconstructed);
     // The manager drops its own reference to an abandoned proposal after the
     // next commit, so the one after that reaps.
     for tag in [10, 11] {
