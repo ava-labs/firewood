@@ -437,7 +437,23 @@ impl<'a> ReadItem<'a> for ValueDigest<&'a [u8]> {
             .read_item::<u8>()
             .map_err(|err| err.set_item("value digest discriminant"))?
         {
-            0 => Ok(ValueDigest::Value(reader.read_item()?)),
+            0 => {
+                let value: &[u8] = reader.read_item()?;
+                // The writer emits any value `make_hash` would hash as a
+                // `Hash` digest, so an inline copy of one is a second
+                // encoding of the same proof.
+                if matches!(
+                    ValueDigest::Value(value).make_hash(reader.node_hash_algorithm()),
+                    ValueDigest::Hash(_)
+                ) {
+                    return Err(reader.invalid_item(
+                        "value digest",
+                        "an inline value shorter than 32 bytes in MerkleDB mode",
+                        format!("{} bytes", value.len()),
+                    ));
+                }
+                Ok(ValueDigest::Value(value))
+            }
             1 => Ok(ValueDigest::Hash(reader.read_item()?)),
             found => Err(reader.invalid_item(
                 "value digest discriminant",

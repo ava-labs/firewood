@@ -5,6 +5,7 @@ mod range_set;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::sync::Arc;
 
 use indicatif::ProgressBar;
 pub(crate) use range_set::LinearAddressRangeSet;
@@ -16,12 +17,11 @@ use crate::HashMode;
 use crate::HashType;
 use crate::HashedNodeReader;
 use crate::LinearAddress;
-use crate::Mutable;
+use crate::MutableProposalNodeStore;
 use crate::Node;
 use crate::NodeReader;
 use crate::NodeStore;
 use crate::Path;
-use crate::Propose;
 use crate::ReadableStorage;
 use crate::RootReader;
 use crate::StoredAreaParent;
@@ -167,6 +167,10 @@ struct SubTrieMetadata {
     /// [`NodeStore::compute_node_ethhash`]);
     /// always present so the checker stays scheme-agnostic.
     has_peers: bool,
+    /// Skip areas already visited. Older chained roots share subtrees with
+    /// newer ones, which were checked when first reached. A skipped node gets
+    /// a weaker check; see [`NodeStore::visit_trie_helper`].
+    skip_visited: bool,
 }
 
 /// [`NodeStore`] checker
@@ -212,6 +216,7 @@ where
                         &mut visited,
                         opt.progress_bar.as_ref(),
                         opt.hash_check,
+                        false,
                     );
                     errors.extend(trie_errors);
                     Some(trie_stats)
@@ -257,6 +262,7 @@ where
         visited: &mut LinearAddressRangeSet,
         progress_bar: Option<&ProgressBar>,
         hash_check: bool,
+        skip_visited: bool,
     ) -> (TrieStats, Vec<CheckerError>) {
         let trie = SubTrieMetadata {
             root_address,
@@ -265,6 +271,7 @@ where
             depth: 0,
             path_prefix: Path::new(),
             has_peers: false,
+            skip_visited,
         };
         let mut trie_stats = TrieStats::default();
         let errors = self
@@ -291,10 +298,51 @@ where
             depth,
             path_prefix,
             has_peers,
+            skip_visited,
         } = subtrie;
 
         // check that address is aligned
         check_area_aligned(subtrie_root_address, StoredAreaParent::TrieNode(parent))?;
+
+        if skip_visited && visited.contains(subtrie_root_address) {
+            // A skipped node is checked only against the hash its parent
+            // stores, and only with hash checking. Without it, a pointer to
+            // any aligned address inside a visited area is accepted unread.
+            //
+            // The hash catches a corrupt pointer, but not a node crafted to
+            // match it:
+            // - one encoded at an aligned offset inside a visited area, such
+            //   as in a leaf's value, since the range set can't tell an area
+            //   start from an interior address;
+            // - one reached at a depth that makes its key invalid, since an
+            //   Ethereum storage node's hash doesn't depend on its depth.
+            //
+            // Closing these gaps means recording every visited node's start
+            // and depth, which costs far more memory than the range set.
+            if hash_check {
+                let (node, _) = self
+                    .read_node_with_num_bytes_from_disk(subtrie_root_address)
+                    .map_err(|e| {
+                        vec![CheckerError::IO {
+                            error: e,
+                            parent: StoredAreaParent::TrieNode(parent),
+                        }]
+                    })?;
+                let hash = Self::compute_node_ethhash(&node, &path_prefix, has_peers);
+                if hash != subtrie_root_hash {
+                    let mut path = path_prefix;
+                    path.0.extend_from_slice(node.partial_path());
+                    return Err(vec![CheckerError::HashMismatch {
+                        path,
+                        address: subtrie_root_address,
+                        parent,
+                        parent_stored_hash: subtrie_root_hash,
+                        computed_hash: hash,
+                    }]);
+                }
+            }
+            return Ok(());
+        }
 
         // read the node from the disk - we avoid cache since we will never visit the same node twice
         let (area_index, area_size) =
@@ -435,6 +483,7 @@ where
                         depth: depth.saturating_add(1),
                         path_prefix: child_path_prefix,
                         has_peers: num_children != 1,
+                        skip_visited,
                     };
                     if let Err(e) = crate::stack::ensure_stack(|| {
                         self.visit_trie_helper(
@@ -584,17 +633,17 @@ impl<S: WritableStorage, H: HashMode> NodeStore<Committed, S, H> {
     ///
     /// Returns a [`FileIoError`] if a mutable proposal cannot be created from the current nodestore.
     pub fn fix(
-        &self,
+        self: &Arc<Self>,
         header: &mut NodeStoreHeader,
         check_report: CheckerReport,
     ) -> Result<FixReport, FileIoError> {
-        let mut proposal = NodeStore::<Mutable<Propose>, S, H>::new(self)?;
+        let mut proposal = MutableProposalNodeStore::<S, H>::new(self)?;
 
         Ok(proposal.fix(header, check_report))
     }
 }
 
-impl<S: WritableStorage, H: HashMode> NodeStore<Mutable<Propose>, S, H> {
+impl<S: WritableStorage, H: HashMode> MutableProposalNodeStore<S, H> {
     fn fix(&mut self, header: &mut NodeStoreHeader, check_report: CheckerReport) -> FixReport {
         let mut fixed = Vec::new();
         let mut unfixable = Vec::new();
@@ -747,11 +796,12 @@ mod test {
     use crate::BranchNode;
     use crate::Child;
     use crate::Children;
+    use crate::CommittedNodeStore;
     use crate::DeletedNodeTracking;
     use crate::EthHash;
     use crate::FreeListParent;
     use crate::HashMode;
-    use crate::ImmutableProposal;
+    use crate::ImmutableProposalNodeStore;
     use crate::LeafNode;
     use crate::MerkleDbHash;
     use crate::NodeStore;
@@ -1015,6 +1065,7 @@ mod test {
             &mut visited,
             None,
             true,
+            false,
         );
         let complement = visited.complement();
         assert_eq!(complement.into_iter().collect::<Vec<_>>(), vec![]);
@@ -1082,6 +1133,7 @@ mod test {
             &mut visited,
             None,
             true,
+            false,
         );
 
         let expected_error = CheckerError::HashMismatch {
@@ -1092,6 +1144,54 @@ mod test {
             computed_hash,
         };
         assert_eq!(errors, vec![expected_error]);
+    }
+
+    /// An older chained root is skipped where it reaches an already-visited
+    /// area, but with hash checking the skipped node must still match the hash
+    /// its parent expects.
+    #[hash_mode]
+    #[test]
+    fn checker_verifies_hash_where_it_skips_a_visited_area<H: HashMode>() {
+        let memstore = MemStore::new(Vec::new());
+        let nodestore: NodeStore<Committed, _, H> =
+            NodeStore::new_empty_committed(memstore.into(), DeletedNodeTracking::Enabled);
+        let test_trie = gen_test_trie(&nodestore);
+        let mut visited = LinearAddressRangeSet::new(test_trie.high_watermark).unwrap();
+        let visit = |visited: &mut _, root_hash, hash_check| {
+            nodestore
+                .visit_trie(
+                    test_trie.root_address,
+                    root_hash,
+                    visited,
+                    None,
+                    hash_check,
+                    true,
+                )
+                .1
+        };
+
+        let (_, errors) = nodestore.visit_trie(
+            test_trie.root_address,
+            test_trie.root_hash.clone(),
+            &mut visited,
+            None,
+            true,
+            false,
+        );
+        assert_eq!(errors, vec![]);
+
+        // Revisiting with the right hash, or without hash checking, is fine.
+        assert_eq!(
+            visit(&mut visited, test_trie.root_hash.clone(), true),
+            vec![]
+        );
+        assert_eq!(visit(&mut visited, HashType::empty(), false), vec![]);
+
+        let errors = visit(&mut visited, HashType::empty(), true);
+        assert!(
+            matches!(errors.as_slice(), [CheckerError::HashMismatch { address, .. }] if *address == test_trie.root_address),
+            "{errors:?}"
+        );
     }
 
     #[hash_mode]
@@ -1175,8 +1275,10 @@ mod test {
     #[test]
     fn fix_freelist_with_overlap<H: HashMode>() {
         let memstore = MemStore::new(Vec::new());
-        let nodestore =
-            NodeStore::new_empty_committed(memstore.into(), DeletedNodeTracking::Enabled);
+        let nodestore = Arc::new(NodeStore::new_empty_committed(
+            memstore.into(),
+            DeletedNodeTracking::Enabled,
+        ));
         let TestFreelist {
             high_watermark,
             free_ranges: _,
@@ -1187,7 +1289,7 @@ mod test {
         let expected_error_num = errors.len();
 
         // fix the freelist
-        let mut proposal = NodeStore::<Mutable<Propose>, _, H>::new(&nodestore).unwrap();
+        let mut proposal = MutableProposalNodeStore::<_, H>::new(&nodestore).unwrap();
         let fix_report = proposal.fix(
             &mut header,
             CheckerReport {
@@ -1202,8 +1304,7 @@ mod test {
         assert_eq!(fix_report.fixed.len(), expected_error_num);
         assert_eq!(fix_report.unfixable.len(), 0);
 
-        let immutable_proposal =
-            NodeStore::<Arc<ImmutableProposal>, _, H>::try_from(proposal).unwrap();
+        let immutable_proposal = ImmutableProposalNodeStore::<_, H>::try_from(proposal).unwrap();
         let mut visited = LinearAddressRangeSet::new(high_watermark).unwrap();
         let (_, free_list_errors) =
             immutable_proposal.visit_freelist(header.free_lists(), &mut visited, None);
@@ -1216,8 +1317,10 @@ mod test {
         // Write free lists with a corrupt head and a corrupt interior link, and flush the
         // header that references them.
         let memstore = MemStore::new(Vec::new());
-        let nodestore: NodeStore<Committed, _, H> =
-            NodeStore::new_empty_committed(memstore.into(), DeletedNodeTracking::Enabled);
+        let nodestore: Arc<CommittedNodeStore<_, H>> = Arc::new(NodeStore::new_empty_committed(
+            memstore.into(),
+            DeletedNodeTracking::Enabled,
+        ));
         let TestFreelist {
             high_watermark,
             free_ranges: _,

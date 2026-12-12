@@ -205,7 +205,7 @@ fn test_change_proof_arbitrary_order_right_then_left_converges() {
     // Step 1: apply RIGHT half. Verifies, then commits.
     let parent = target.revision(target_empty_root.clone()).unwrap();
     let proposal_right = target
-        .apply_change_proof_to_parent(&proof_right, &*parent)
+        .apply_change_proof_to_parent(&proof_right, &parent)
         .unwrap();
     crate::merkle::verify_change_proof_root_hash(&proof_right, &ctx_right, &proposal_right)
         .unwrap();
@@ -222,7 +222,7 @@ fn test_change_proof_arbitrary_order_right_then_left_converges() {
     // from the now-full child set.
     let parent = target.revision(after_right_root).unwrap();
     let proposal_left = target
-        .apply_change_proof_to_parent(&proof_left, &*parent)
+        .apply_change_proof_to_parent(&proof_left, &parent)
         .unwrap();
     crate::merkle::verify_change_proof_root_hash(&proof_left, &ctx_left, &proposal_left).unwrap();
     proposal_left.commit().unwrap();

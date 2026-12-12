@@ -10,6 +10,7 @@ use std::fmt::Debug;
 use std::fmt::Formatter;
 use std::io::Read;
 
+use crate::AreaIndex;
 use crate::FileIoError;
 use crate::HashType;
 use crate::LeafNode;
@@ -43,6 +44,17 @@ pub(crate) trait ReadSerializable: Read {
 
     /// Reads a fixed amount of bytes from the reader into a vector
     fn read_fixed_len(&mut self, len: usize) -> Result<Vec<u8>, std::io::Error> {
+        // Guard against a corrupt on-disk `len` forcing a huge allocation: no
+        // serialized node can exceed `AreaIndex::MAX_AREA_SIZE`.
+        if len as u64 > AreaIndex::MAX_AREA_SIZE {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "length {len} exceeds the maximum area size of {} bytes",
+                    AreaIndex::MAX_AREA_SIZE
+                ),
+            ));
+        }
         let mut buf = Vec::with_capacity(len);
         self.take(len as u64).read_to_end(&mut buf)?;
         if buf.len() != len {

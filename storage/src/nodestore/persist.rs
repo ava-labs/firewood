@@ -326,7 +326,7 @@ mod tests {
     use crate::EthHash;
     use crate::HashMode;
     use crate::HashType;
-    use crate::ImmutableProposal;
+    use crate::ImmutableProposalNodeStore;
     use crate::LinearAddress;
     use crate::MerkleDbHash;
     use crate::NodeStore;
@@ -338,11 +338,10 @@ mod tests {
     use crate::node::BranchNode;
     use crate::node::LeafNode;
     use crate::node::Node;
-    use crate::nodestore::Mutable;
-    use crate::nodestore::Propose;
+    use crate::nodestore::MutableProposalNodeStore;
 
     fn into_committed<H: HashMode>(
-        ns: NodeStore<std::sync::Arc<ImmutableProposal>, MemStore, H>,
+        ns: ImmutableProposalNodeStore<MemStore, H>,
         header: &mut NodeStoreHeader,
     ) -> NodeStore<Committed, MemStore, H> {
         let ns = ns.as_committed();
@@ -353,7 +352,7 @@ mod tests {
     /// Helper to create a test node store with a specific root
     fn create_test_store_with_root<H: HashMode>(
         root: Node,
-    ) -> NodeStore<Mutable<Propose>, MemStore, H> {
+    ) -> MutableProposalNodeStore<MemStore, H> {
         let mem_store = MemStore::new(Vec::new()).into();
         let mut store = NodeStore::new_empty_proposal(mem_store, DeletedNodeTracking::Enabled);
         store.root_mut().replace(root);
@@ -394,7 +393,7 @@ mod tests {
     #[test]
     fn test_empty_nodestore<H: HashMode>() {
         let mem_store = MemStore::new(Vec::new()).into();
-        let store: NodeStore<Mutable<Propose>, _, H> =
+        let store: MutableProposalNodeStore<_, H> =
             NodeStore::new_empty_proposal(mem_store, DeletedNodeTracking::Enabled);
         let mut iter = UnPersistedNodeIterator::new(&store);
 
@@ -564,8 +563,9 @@ mod tests {
         // Create a base committed store with MemStore
         let mem_store = MemStore::new(Vec::new());
         let mut header = NodeStoreHeader::new(H::ALGORITHM);
-        let base_committed: NodeStore<Committed, _, H> =
-            NodeStore::new_empty_committed(mem_store.into(), DeletedNodeTracking::Enabled);
+        let base_committed: Arc<NodeStore<Committed, _, H>> = Arc::new(
+            NodeStore::new_empty_committed(mem_store.into(), DeletedNodeTracking::Enabled),
+        );
 
         // Create a mutable proposal from the base
         let mut mutable_store = NodeStore::new(&base_committed).unwrap();
@@ -585,8 +585,7 @@ mod tests {
         mutable_store.root_mut().replace(branch.clone());
 
         // Convert to immutable proposal
-        let immutable_store: NodeStore<Arc<ImmutableProposal>, _, H> =
-            mutable_store.try_into().unwrap();
+        let immutable_store: ImmutableProposalNodeStore<_, H> = mutable_store.try_into().unwrap();
 
         // Commit the immutable store
         let committed_store = into_committed(immutable_store, &mut header);

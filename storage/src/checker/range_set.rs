@@ -299,6 +299,17 @@ impl LinearAddressRangeSet {
         Ok(())
     }
 
+    /// Returns `true` if `addr` falls inside an area already in the set.
+    pub(super) fn contains(&self, addr: LinearAddress) -> bool {
+        use std::ops::Bound::Excluded;
+        use std::ops::Bound::Unbounded;
+        self.range_set
+            .0
+            .range((Excluded(addr), Unbounded))
+            .next()
+            .is_some_and(|(_, start)| *start <= addr)
+    }
+
     pub(super) fn complement(&self) -> Self {
         let complement_set = self
             .range_set
