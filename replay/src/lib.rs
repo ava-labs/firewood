@@ -572,7 +572,6 @@ mod tests {
     fn replay_fails_on_forged_commit_hash<H: HashMode>() {
         let (_tmpdir, db) = create_test_db(H::ALGORITHM);
 
-        // Setup: a commit whose recorded hash is not the true post-commit root.
         let forged: Box<[u8]> = vec![0xAA; 32].into_boxed_slice();
         let ops = vec![
             DbOperation::ProposeOnDB(ProposeOnDB {
