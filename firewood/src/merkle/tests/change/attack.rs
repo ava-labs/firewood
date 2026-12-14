@@ -477,7 +477,7 @@ fn test_crafted_conflicting_proof_nodes_rejected<H: HashMode>() {
     );
 
     let parent = db.revision(root1).unwrap();
-    let proposal = db.apply_change_proof_to_parent(&crafted, &*parent).unwrap();
+    let proposal = db.apply_change_proof_to_parent(&crafted, &parent).unwrap();
     let err = verify_change_proof_root_hash(&crafted, &ctx, &proposal).unwrap_err();
     assert!(
         matches!(
@@ -527,7 +527,7 @@ fn test_crafted_value_at_odd_nibble_length_rejected<H: HashMode>() {
         ChangeProofVerificationContext::for_test(root2, Some(b"\x10".to_vec().into()), None, None);
 
     let parent = db.revision(root1).unwrap();
-    let proposal = db.apply_change_proof_to_parent(&crafted, &*parent).unwrap();
+    let proposal = db.apply_change_proof_to_parent(&crafted, &parent).unwrap();
     let err = verify_change_proof_root_hash(&crafted, &ctx, &proposal).unwrap_err();
     assert!(
         matches!(
@@ -602,7 +602,7 @@ fn test_crafted_divergence_at_depth_zero<H: HashMode>() {
 
     let parent = target.revision(root1_target).unwrap();
     let proposal = target
-        .apply_change_proof_to_parent(&crafted, &*parent)
+        .apply_change_proof_to_parent(&crafted, &parent)
         .unwrap();
 
     let verification = ChangeProofVerificationContext::for_test(

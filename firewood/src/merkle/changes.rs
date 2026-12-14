@@ -587,12 +587,11 @@ mod tests {
     use firewood_storage::FileIoError;
     use firewood_storage::HashMode;
     use firewood_storage::HashedNodeReader;
-    use firewood_storage::ImmutableProposal;
+    use firewood_storage::ImmutableProposalNodeStore;
     use firewood_storage::MemStore;
     use firewood_storage::MerkleDbHash;
-    use firewood_storage::Mutable;
+    use firewood_storage::MutableProposalNodeStore;
     use firewood_storage::NodeStore;
-    use firewood_storage::Propose;
     use firewood_storage::SeededRng;
     use firewood_storage::TestRecorder;
     use firewood_storage::TrieReader;
@@ -616,7 +615,7 @@ mod tests {
     use crate::proofs::change::ChangeProof;
 
     type BatchOpVec = Vec<BatchOp<Box<[u8]>, Box<[u8]>>>;
-    type ImmutableMemstore<H> = Merkle<NodeStore<Arc<ImmutableProposal>, MemStore, H>>;
+    type ImmutableMemstore<H> = Merkle<ImmutableProposalNodeStore<MemStore, H>>;
 
     struct TestDb<H: HashMode> {
         db: Db<H>,
@@ -653,16 +652,16 @@ mod tests {
         DiffMerkleNodeStream::new(tree_left.nodestore(), tree_right.nodestore(), start_key)
     }
 
-    fn create_test_merkle<H: HashMode>() -> Merkle<NodeStore<Mutable<Propose>, MemStore, H>> {
+    fn create_test_merkle<H: HashMode>() -> Merkle<MutableProposalNodeStore<MemStore, H>> {
         let memstore = Arc::new(MemStore::new(Vec::new()));
         let nodestore = NodeStore::new_empty_proposal(memstore, DeletedNodeTracking::Enabled);
         Merkle::from(nodestore)
     }
 
     fn populate_merkle<H: HashMode>(
-        mut merkle: Merkle<NodeStore<Mutable<Propose>, MemStore, H>>,
+        mut merkle: Merkle<MutableProposalNodeStore<MemStore, H>>,
         items: &[(&[u8], &[u8])],
-    ) -> Merkle<NodeStore<Arc<ImmutableProposal>, MemStore, H>> {
+    ) -> Merkle<ImmutableProposalNodeStore<MemStore, H>> {
         for (key, value) in items {
             merkle
                 .insert(key, value.to_vec().into_boxed_slice())
@@ -672,9 +671,9 @@ mod tests {
     }
 
     fn apply_ops_and_freeze<H: HashMode>(
-        base: &Merkle<NodeStore<Arc<ImmutableProposal>, MemStore, H>>,
+        base: Merkle<ImmutableProposalNodeStore<MemStore, H>>,
         ops: &[BatchOp<Key, Value>],
-    ) -> Merkle<NodeStore<Arc<ImmutableProposal>, MemStore, H>> {
+    ) -> Merkle<ImmutableProposalNodeStore<MemStore, H>> {
         let mut fork = base.fork().unwrap();
         for op in ops {
             match op {
@@ -846,8 +845,7 @@ mod tests {
                 .unwrap();
         }
         // freeze and compute the hash
-        let merkle: Merkle<NodeStore<Arc<ImmutableProposal>, MemStore, H>> =
-            merkle.try_into().unwrap();
+        let merkle: Merkle<ImmutableProposalNodeStore<MemStore, H>> = merkle.try_into().unwrap();
         assert!(HashedNodeReader::root_hash(merkle.nodestore()).is_some());
 
         // Check if the sorted batch and the pre-order traversal have identical values.
@@ -901,9 +899,9 @@ mod tests {
     #[hash_mode]
     #[test]
     fn test_diff_empty_trees<H: HashMode>() {
-        let m1: Merkle<NodeStore<Arc<ImmutableProposal>, MemStore, H>> =
+        let m1: Merkle<ImmutableProposalNodeStore<MemStore, H>> =
             create_test_merkle::<H>().try_into().unwrap();
-        let m2: Merkle<NodeStore<Arc<ImmutableProposal>, MemStore, H>> =
+        let m2: Merkle<ImmutableProposalNodeStore<MemStore, H>> =
             create_test_merkle::<H>().try_into().unwrap();
 
         let mut diff_iter = diff_merkle_iterator(&m1, &m2, Box::new([])).unwrap();
@@ -934,7 +932,7 @@ mod tests {
             (b"key2".as_slice(), b"value2".as_slice()),
         ];
 
-        let m1: Merkle<NodeStore<Arc<ImmutableProposal>, MemStore, H>> =
+        let m1: Merkle<ImmutableProposalNodeStore<MemStore, H>> =
             create_test_merkle::<H>().try_into().unwrap();
         let m2 = populate_merkle(create_test_merkle::<H>(), &items);
 
@@ -962,7 +960,7 @@ mod tests {
         ];
 
         let m1 = populate_merkle(create_test_merkle::<H>(), &items);
-        let m2: Merkle<NodeStore<Arc<ImmutableProposal>, MemStore, H>> =
+        let m2: Merkle<ImmutableProposalNodeStore<MemStore, H>> =
             create_test_merkle::<H>().try_into().unwrap();
 
         let mut diff_iter = diff_merkle_iterator(&m1, &m2, Box::new([])).unwrap();
@@ -1515,10 +1513,8 @@ mod tests {
 
         // Compute ops and immutable views according to mutability flags
         let (ops, m1_immut, m2_immut): (BatchOpVec, ImmutableMemstore<H>, ImmutableMemstore<H>) = {
-            let m1_immut: Merkle<NodeStore<Arc<ImmutableProposal>, MemStore, H>> =
-                m1.try_into().unwrap();
-            let m2_immut: Merkle<NodeStore<Arc<ImmutableProposal>, MemStore, H>> =
-                m2.try_into().unwrap();
+            let m1_immut: Merkle<ImmutableProposalNodeStore<MemStore, H>> = m1.try_into().unwrap();
+            let m2_immut: Merkle<ImmutableProposalNodeStore<MemStore, H>> = m2.try_into().unwrap();
             let ops = diff_merkle_iterator(&m1_immut, &m2_immut, Box::new([]))
                 .unwrap()
                 .collect::<Result<Vec<_>, _>>()
@@ -1527,7 +1523,7 @@ mod tests {
         };
 
         // Apply ops to left immutable and compare with right immutable
-        let left_after = apply_ops_and_freeze(&m1_immut, &ops);
+        let left_after = apply_ops_and_freeze(m1_immut, &ops);
         assert_merkle_eq(&left_after, &m2_immut);
     }
 
@@ -1565,7 +1561,7 @@ mod tests {
             // Randomly choose between comparing the committed nodestore against a
             // mutable proposal or an immutable proposal.
             let ops = {
-                let immutable: NodeStore<Arc<ImmutableProposal>, FileBacked, H> =
+                let immutable: ImmutableProposalNodeStore<FileBacked, H> =
                     nodestore.try_into().unwrap();
                 diff_merkle_iterator(&committed.clone().into(), &immutable.into(), Box::new([]))
                     .unwrap()
@@ -1699,7 +1695,7 @@ mod tests {
                 }
             }
             let nodestore = merkle.into_inner();
-            let target_immutable: NodeStore<Arc<ImmutableProposal>, FileBacked, H> =
+            let target_immutable: ImmutableProposalNodeStore<FileBacked, H> =
                 nodestore.try_into().unwrap();
 
             // Now generate a diff iterator, but only create a vector from the first

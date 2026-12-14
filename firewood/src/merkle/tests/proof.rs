@@ -234,7 +234,7 @@ fn test_bad_proof<H: HashMode>() {
 #[test]
 fn exclusion_with_proof_value_present<H: HashMode>() {
     // Build a trie where an ancestor on the path has a value
-    let mut merkle = Merkle::from(NodeStore::<Mutable<Propose>, _, H>::new_empty_proposal(
+    let mut merkle = Merkle::from(MutableProposalNodeStore::<_, H>::new_empty_proposal(
         MemStore::new(Vec::new()).into(),
         DeletedNodeTracking::Enabled,
     ));

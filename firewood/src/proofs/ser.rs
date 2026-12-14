@@ -65,6 +65,8 @@ impl FrozenRangeProof {
     ///     - If the value digest is of a hash, a single byte with the value `1`
     ///       followed by the hash serialized as exactly 32 bytes.
     ///     - See [`ValueDigest::make_hash`] as to when a value digest is a hash.
+    ///       Readers reject a full value that rule would hash, so each proof
+    ///       has one encoding.
     /// - The children bitmap, which is a fixed-size bit field where each bit
     ///   indicates whether the corresponding child is present. The size of the
     ///   bitmap is `branching_factor / 8` bytes. E.g., if the branching factor is
