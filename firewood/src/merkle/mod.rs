@@ -2171,13 +2171,13 @@ impl<K: MutableKind, S: ReadableStorage, H: HashMode> Merkle<NodeStore<Mutable<K
         let unique_key = path_overlap.unique_a;
         let unique_node = path_overlap.unique_b;
 
+        // The rest of the key stays a slice. Copying it at every level would make
+        // an insert quadratic in the key length.
         match (
-            unique_key
-                .split_first()
-                .map(|(index, path)| (*index, path.into())),
+            unique_key.split_first().map(|(index, path)| (*index, path)),
             unique_node
                 .split_first()
-                .map(|(index, path)| (*index, path.into())),
+                .map(|(index, path)| (*index, Path::from(path))),
         ) {
             (None, None) => {
                 // 1. The node is at `key`
@@ -2222,16 +2222,15 @@ impl<K: MutableKind, S: ReadableStorage, H: HashMode> Merkle<NodeStore<Mutable<K
                             // Create a new leaf and put it here.
                             let new_leaf = Node::Leaf(LeafNode {
                                 value,
-                                partial_path,
+                                partial_path: partial_path.into(),
                             });
                             branch.children[child_index] = Some(Child::Node(new_leaf));
                             firewood_counter!(INSERT, "operation" => "below").increment(1);
                             return Ok(node);
                         };
                         let child = self.read_for_update(child)?;
-                        let child = ensure_stack(|| {
-                            self.insert_helper(child, partial_path.as_ref(), value)
-                        })?;
+                        let child =
+                            ensure_stack(|| self.insert_helper(child, partial_path, value))?;
                         branch.children[child_index] = Some(Child::Node(child));
                         Ok(node)
                     }
@@ -2245,7 +2244,7 @@ impl<K: MutableKind, S: ReadableStorage, H: HashMode> Merkle<NodeStore<Mutable<K
 
                         let new_leaf = Node::Leaf(LeafNode {
                             value,
-                            partial_path,
+                            partial_path: partial_path.into(),
                         });
 
                         branch.children[child_index] = Some(Child::Node(new_leaf));
@@ -2276,7 +2275,7 @@ impl<K: MutableKind, S: ReadableStorage, H: HashMode> Merkle<NodeStore<Mutable<K
 
                 let new_leaf = Node::Leaf(LeafNode {
                     value,
-                    partial_path: key_partial_path,
+                    partial_path: key_partial_path.into(),
                 });
                 branch.children[key_index] = Some(Child::Node(new_leaf));
 
@@ -2295,12 +2294,10 @@ impl<K: MutableKind, S: ReadableStorage, H: HashMode> Merkle<NodeStore<Mutable<K
         let unique_node = path_overlap.unique_b;
 
         match (
-            unique_key
-                .split_first()
-                .map(|(index, path)| (*index, path.into())),
+            unique_key.split_first().map(|(index, path)| (*index, path)),
             unique_node
                 .split_first()
-                .map(|(index, path)| (*index, path.into())),
+                .map(|(index, path)| (*index, Path::from(path))),
         ) {
             (None, None) => match node {
                 Node::Branch(_) => Ok(node),
@@ -2334,7 +2331,7 @@ impl<K: MutableKind, S: ReadableStorage, H: HashMode> Merkle<NodeStore<Mutable<K
                     Node::Branch(ref mut branch) => {
                         let Some(child) = branch.children.take(child_index) else {
                             let new_branch = Node::Branch(Box::new(BranchNode {
-                                partial_path,
+                                partial_path: partial_path.into(),
                                 value: None,
                                 children: Children::new(),
                             }));
@@ -2343,9 +2340,8 @@ impl<K: MutableKind, S: ReadableStorage, H: HashMode> Merkle<NodeStore<Mutable<K
                         };
 
                         let child = self.read_for_update(child)?;
-                        let child = ensure_stack(|| {
-                            self.insert_branch_helper(child, partial_path.as_ref())
-                        })?;
+                        let child =
+                            ensure_stack(|| self.insert_branch_helper(child, partial_path))?;
                         branch.children[child_index] = Some(Child::Node(child));
                         Ok(node)
                     }
@@ -2357,7 +2353,7 @@ impl<K: MutableKind, S: ReadableStorage, H: HashMode> Merkle<NodeStore<Mutable<K
                         };
 
                         let new_branch = Node::Branch(Box::new(BranchNode {
-                            partial_path,
+                            partial_path: partial_path.into(),
                             value: None,
                             children: Children::new(),
                         }));
@@ -2381,7 +2377,7 @@ impl<K: MutableKind, S: ReadableStorage, H: HashMode> Merkle<NodeStore<Mutable<K
                 branch.children[node_index] = Some(Child::Node(node));
 
                 let new_branch = Node::Branch(Box::new(BranchNode {
-                    partial_path: key_partial_path,
+                    partial_path: key_partial_path.into(),
                     value: None,
                     children: Children::new(),
                 }));
@@ -2487,9 +2483,7 @@ impl<K: MutableKind, S: ReadableStorage, H: HashMode> Merkle<NodeStore<Mutable<K
         let unique_node = path_overlap.unique_b;
 
         match (
-            unique_key
-                .split_first()
-                .map(|(index, path)| (*index, Path::from(path))),
+            unique_key.split_first().map(|(index, path)| (*index, path)),
             unique_node.split_first(),
         ) {
             (_, Some(_)) => {
@@ -2523,9 +2517,8 @@ impl<K: MutableKind, S: ReadableStorage, H: HashMode> Merkle<NodeStore<Mutable<K
                         };
                         let child = self.read_for_update(child)?;
 
-                        let (child, removed_value) = ensure_stack(|| {
-                            self.remove_helper(child, child_partial_path.as_ref())
-                        })?;
+                        let (child, removed_value) =
+                            ensure_stack(|| self.remove_helper(child, child_partial_path))?;
 
                         branch.children[child_index] = child.map(Child::Node);
 
@@ -2581,9 +2574,7 @@ impl<K: MutableKind, S: ReadableStorage, H: HashMode> Merkle<NodeStore<Mutable<K
         let unique_node = path_overlap.unique_b;
 
         match (
-            unique_key
-                .split_first()
-                .map(|(index, path)| (*index, Path::from(path))),
+            unique_key.split_first().map(|(index, path)| (*index, path)),
             unique_node.split_first(),
         ) {
             (None, _) => {
@@ -2616,7 +2607,7 @@ impl<K: MutableKind, S: ReadableStorage, H: HashMode> Merkle<NodeStore<Mutable<K
                         let child = self.read_for_update(child)?;
 
                         let child = ensure_stack(|| {
-                            self.remove_prefix_helper(child, child_partial_path.as_ref(), deleted)
+                            self.remove_prefix_helper(child, child_partial_path, deleted)
                         })?;
 
                         branch.children[child_index] = child.map(Child::Node);
@@ -2766,14 +2757,14 @@ impl<S: ReadableStorage, H: HashMode> Merkle<MutableProposalNodeStore<S, H>> {
 /// The `unique_*` properties, [`unique_a`][`PrefixOverlap::unique_a`] and [`unique_b`][`PrefixOverlap::unique_b`]
 /// are set based on the argument order passed into the [`from`][`PrefixOverlap::from`] constructor.
 #[derive(Debug)]
-struct PrefixOverlap<'a, T> {
+struct PrefixOverlap<'a, 'b, T> {
     shared: &'a [T],
     unique_a: &'a [T],
-    unique_b: &'a [T],
+    unique_b: &'b [T],
 }
 
-impl<'a, T: PartialEq> PrefixOverlap<'a, T> {
-    fn from(a: &'a [T], b: &'a [T]) -> Self {
+impl<'a, 'b, T: PartialEq> PrefixOverlap<'a, 'b, T> {
+    fn from(a: &'a [T], b: &'b [T]) -> Self {
         let split_index = a
             .iter()
             .zip(b)
