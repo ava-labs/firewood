@@ -554,9 +554,13 @@ mod snapshot_tests;
 
 #[cfg(test)]
 mod test {
+    use std::io::ErrorKind;
+
     use firewood_macros::hash_mode;
+    use integer_encoding::VarInt;
     use test_case::test_case;
 
+    use crate::AreaIndex;
     use crate::Child;
     use crate::Children;
     use crate::EthHash;
@@ -566,7 +570,10 @@ mod test {
     use crate::NibblesIterator;
     use crate::NodeHashAlgorithm;
     use crate::Path;
+    use crate::node::BranchFirstByte;
     use crate::node::BranchNode;
+    use crate::node::LEAF_PARTIAL_PATH_LEN_OVERFLOW;
+    use crate::node::LeafFirstByte;
     use crate::node::LeafNode;
     use crate::node::Node;
 
@@ -735,6 +742,25 @@ than 126 bytes as the length would be encoded in multiple bytes.
             area_index,
             "Area index should be calculated from node size only"
         );
+    }
+
+    const MAX_LEN: u64 = AreaIndex::MAX_AREA_SIZE;
+
+    #[test_case(LeafFirstByte::new(1, 0).0, MAX_LEN, ErrorKind::UnexpectedEof; "leaf value at the limit")]
+    #[test_case(LeafFirstByte::new(1, 0).0, MAX_LEN + 1, ErrorKind::InvalidData; "leaf value over the limit")]
+    #[test_case(BranchFirstByte::new(1, 1, 0).0, MAX_LEN, ErrorKind::UnexpectedEof; "branch value at the limit")]
+    #[test_case(BranchFirstByte::new(1, 1, 0).0, MAX_LEN + 1, ErrorKind::InvalidData; "branch value over the limit")]
+    #[test_case(LeafFirstByte::new(1, LEAF_PARTIAL_PATH_LEN_OVERFLOW).0, MAX_LEN, ErrorKind::UnexpectedEof; "partial path at the limit")]
+    #[test_case(LeafFirstByte::new(1, LEAF_PARTIAL_PATH_LEN_OVERFLOW).0, MAX_LEN + 1, ErrorKind::InvalidData; "partial path over the limit")]
+    fn test_from_reader_bounds_decoded_len(first_byte: u8, len: u64, expected: ErrorKind) {
+        // The input ends right after the length, so a length that passes the
+        // check fails on the short read instead.
+        let mut encoded = vec![first_byte];
+        encoded.extend_from_slice(&len.encode_var_vec());
+
+        let err =
+            Node::from_reader::<MerkleDbHash>(&mut std::io::Cursor::new(encoded)).unwrap_err();
+        assert_eq!(err.kind(), expected, "{err}");
     }
 }
 

@@ -48,7 +48,7 @@ fn test_verify<H: HashMode>(start_key: Option<&[u8]>, end_key: Option<&[u8]>, ch
     // Apply the proof to target and verify roots converge.
     let parent = target.revision(root1_target).unwrap();
     let proposal = target
-        .apply_change_proof_to_parent(&proof, &*parent)
+        .apply_change_proof_to_parent(&proof, &parent)
         .unwrap();
     proposal.commit().unwrap();
     assert_eq!(target.root_hash().unwrap(), root2);

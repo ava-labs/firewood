@@ -2,10 +2,8 @@
 // See the file LICENSE.md for licensing terms.
 
 use firewood_storage::HashMode;
-use firewood_storage::Mutable;
+use firewood_storage::MutableProposalNodeStore;
 use firewood_storage::NodeHashAlgorithm;
-use firewood_storage::NodeStore;
-use firewood_storage::Propose;
 use firewood_storage::ReadableStorage;
 use firewood_storage::ValueDigest;
 use firewood_storage::logger::warn;
@@ -17,7 +15,7 @@ use crate::Value;
 use crate::merkle::Merkle;
 use crate::proofs::eth::ACCOUNT_DEPTH_NIBBLES;
 
-impl<S: ReadableStorage, H: HashMode> Merkle<NodeStore<Mutable<Propose>, S, H>> {
+impl<S: ReadableStorage, H: HashMode> Merkle<MutableProposalNodeStore<S, H>> {
     /// Reconciles a branch proof node against the in-memory proving merkle.
     ///
     /// This helper creates any missing branch structure for the proof node's

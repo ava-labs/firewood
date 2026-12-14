@@ -1908,6 +1908,44 @@ fn test_value_digest_hash_read_arm_is_unconditional() {
     assert!(eth_reader.remainder().is_empty(), "all bytes consumed");
 }
 
+#[test]
+fn test_value_digest_read_rejects_value_the_writer_would_hash() {
+    /// Encodes a `ValueDigest::Value` of `len` bytes, all 0x44, as it
+    /// appears on the wire: the 0x00 discriminant, the varint length, then
+    /// the value.
+    fn encode_inline_value_digest(len: usize) -> Vec<u8> {
+        let mut bytes = vec![0x00];
+        bytes.extend_from_slice(&len.encode_var_vec());
+        bytes.resize(bytes.len() + len, 0x44);
+        bytes
+    }
+
+    fn decode_value_digest(
+        bytes: &[u8],
+        mode: NodeHashAlgorithm,
+    ) -> Result<ValueDigest<&[u8]>, ReadError> {
+        ProofReader::new(bytes).into_body(mode).read_item()
+    }
+
+    // MerkleDB writes a value of 32 bytes or more as a Hash digest (see
+    // ValueDigest::make_hash); Ethereum never hashes values.
+    assert!(matches!(
+        decode_value_digest(&encode_inline_value_digest(32), NodeHashAlgorithm::MerkleDB),
+        Err(ReadError::InvalidItem {
+            item: "value digest",
+            ..
+        })
+    ));
+    assert!(matches!(
+        decode_value_digest(&encode_inline_value_digest(31), NodeHashAlgorithm::MerkleDB),
+        Ok(ValueDigest::Value(v)) if v.len() == 31
+    ));
+    assert!(matches!(
+        decode_value_digest(&encode_inline_value_digest(32), NodeHashAlgorithm::Ethereum),
+        Ok(ValueDigest::Value(v)) if v.len() == 32
+    ));
+}
+
 type BoxedOp = BatchOp<Box<[u8]>, Box<[u8]>>;
 
 fn put(key: Box<[u8]>) -> BoxedOp {
