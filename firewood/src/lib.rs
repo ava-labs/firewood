@@ -101,9 +101,7 @@
 //! - Since the root is guaranteed to be new, the new root will reference all of the new revision.
 //!
 //! A commit involves allocating space for the nodes and writing them as well as the freelist to disk.
-// `clippy::cast_possible_truncation` flags `usize`/`u64` casts even on 64-bit targets, forcing
-// unnecessary `TryInto` casts. Instead of `compile_error!`, forbid it only on non-64-bit targets
-// so clippy fails there while 32-bit builds can still compile (at the risk of truncation).
+// Fail clippy, not `compile_error!`, so 64-bit avoids `TryInto` casts and 32-bit still builds.
 #![cfg_attr(
     not(target_pointer_width = "64"),
     forbid(
