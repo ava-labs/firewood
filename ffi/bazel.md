@@ -12,6 +12,7 @@
   - [Third-Party Crates](#third-party-crates)
   - [What the Root Module Controls](#what-the-root-module-controls)
 - [Maintainer Guidance](#maintainer-guidance)
+  - [CI Remote Cache](#ci-remote-cache)
   - [Equivalence with the Cargo Build](#equivalence-with-the-cargo-build)
   - [Known Differences](#known-differences)
   - [Invariants](#invariants)
@@ -174,6 +175,33 @@ copy the linker settings, and why Firewood's `cgocheck2` setting does not reach
 them.
 
 ## Maintainer Guidance
+
+### CI Remote Cache
+
+The `ffi-bazel` job can reuse Bazel build and test results through a remote
+cache. Set the repository secrets `BAZEL_REMOTE_CACHE_URL` to a `grpcs://`
+endpoint and `BAZEL_REMOTE_CACHE_AUTH_HEADER` to a complete header, such as
+`Authorization=Bearer <token>`. If either secret is unavailable, the job warns
+and runs without the remote cache. This includes pull requests that cannot
+access repository secrets.
+
+The job configures the cache after the metadata and compile-settings checks.
+Bazel's remote cache stores action outputs, not the analysis performed by those
+checks or downloaded dependency inputs. It can also reuse test results; a passing
+cached test does not execute again. The cache requires repository-secret
+credentials for both reads and writes. Bazel-remote does not distinguish
+read-only from read-write access, so give those secrets only to jobs trusted to
+populate the cache. A configured but unreachable cache can fail the build
+instead of falling back to local execution.
+
+[`scripts/configure-bazel-remote-cache.sh`](../scripts/configure-bazel-remote-cache.sh)
+appends the configuration and authorization header to the ignored
+`.bazelrc.local`. Do not print, commit, or upload that file. The configuration is
+CI-only; consumers choose their own cache settings.
+
+When changing this setup, validate in CI that a build populates the cache and a
+subsequent run on a fresh runner reports remote cache hits. Also check that jobs
+without secrets build and test without the cache.
 
 ### Equivalence with the Cargo Build
 

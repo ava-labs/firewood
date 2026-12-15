@@ -224,6 +224,11 @@ jobs:
         run: ./scripts/run-just.sh ci-check-bazel-toolchain
       - name: Check Bazel and Cargo compile settings
         run: ./scripts/run-just.sh ci-check-bazel-cargo-equivalence
+      - name: Configure Bazel remote cache
+        env:
+          BAZEL_REMOTE_CACHE_URL: ${{ secrets.BAZEL_REMOTE_CACHE_URL }}
+          BAZEL_REMOTE_CACHE_AUTH_HEADER: ${{ secrets.BAZEL_REMOTE_CACHE_AUTH_HEADER }}
+        run: ./scripts/run-just.sh ci-configure-bazel-remote-cache
       - name: Build and test Bazel FFI
         run: ./scripts/run-just.sh ci-test-ffi-bazel
 

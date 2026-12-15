@@ -88,6 +88,10 @@ ci-check-bazel-toolchain:
 ci-check-bazel-cargo-equivalence:
     ./scripts/check-bazel-cargo-equivalence.sh
 
+# Configure the optional CI remote cache.
+ci-configure-bazel-remote-cache:
+    ./scripts/configure-bazel-remote-cache.sh
+
 # Build and test the Bazel FFI.
 ci-test-ffi-bazel:
     ./scripts/run-bazel.sh build //ffi:ffi
