@@ -433,8 +433,8 @@ impl<H: HashMode> RevisionManager<H> {
             // The warning in the docs for `Arc::try_unwrap` does not apply here
             // because `original` is retained and not immediately dropped.
             match Arc::try_unwrap(oldest) {
-                // Archive mode tracks no deleted nodes, so there is nothing to free.
-                Ok(oldest) if oldest.deleted_len() == 0 => {}
+                // With a root store, nodes are retained for later lookup and never freed.
+                Ok(_) if self.root_store.is_some() => {}
                 Ok(oldest) => reaps.push(oldest),
                 Err(original) => {
                     warn!("Oldest revision could not be reaped; still referenced");
