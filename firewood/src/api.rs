@@ -5,6 +5,8 @@ use std::fmt::Debug;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
+use firewood_storage::CheckOpt;
+use firewood_storage::CheckerReport;
 use firewood_storage::FileIoError;
 use firewood_storage::HashMode;
 use firewood_storage::NodeHashAlgorithm;
@@ -782,6 +784,9 @@ pub trait DynDb: Debug + Send + Sync + 'static {
     /// revision.
     #[expect(clippy::missing_errors_doc)]
     fn committed_view(&self, hash: TrieHash) -> Result<Option<crate::db::CommittedView>, Error>;
+
+    /// Object-safe version of [`Db::check`](crate::db::Db::check).
+    fn check(&self, opt: CheckOpt) -> CheckerReport;
 
     /// Object-safe version of [`Db::close`](crate::db::Db::close), consuming
     /// the box instead of `self` by value.

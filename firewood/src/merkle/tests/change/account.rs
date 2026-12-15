@@ -13,12 +13,12 @@
 //! `reconcile_branch_proof_node`, that mismatch is rejected as
 //! `UnexpectedValue`.
 
+use firewood_storage::EMPTY_CODE_HASH;
+use firewood_storage::encode_account;
+use firewood_storage::encode_bytes;
 use test_case::test_case;
 
 use super::*;
-use crate::merkle::tests::ethhash::empty_code_hash;
-use crate::merkle::tests::ethhash::rlp_encode_account;
-use crate::merkle::tests::ethhash::rlp_encode_storage;
 
 /// The single account every test below builds its storage trie under.
 const ACCOUNT_KEY: [u8; 32] = [0x10u8; 32];
@@ -61,10 +61,8 @@ fn source_with_four_storage_children()
         .iter()
         .map(|&p| key_under_account(&ACCOUNT_KEY, p))
         .collect();
-    let storage_values: Vec<Box<[u8]>> = (1u8..=4)
-        .map(|i| rlp_encode_storage(&[i; 32]).into_boxed_slice())
-        .collect();
-    let account_value = rlp_encode_account(1, 100, &[0u8; 32], &empty_code_hash());
+    let storage_values: Vec<Box<[u8]>> = (1u8..=4).map(|i| encode_bytes(&[i; 32])).collect();
+    let account_value = encode_account(1, 100, &[0u8; 32], &EMPTY_CODE_HASH);
 
     let (source, dir) = setup_db![mode = EthHash];
     let (empty_root, root2) = setup_2nd_commit!(
@@ -316,8 +314,8 @@ fn test_change_proof_account_in_range_no_storage_in_range() {
 #[test]
 fn test_change_proof_single_storage_child_truncated() {
     let storage_key = key_under_account(&ACCOUNT_KEY, 0x10);
-    let storage_value = rlp_encode_storage(&[1u8; 32]);
-    let account_value = rlp_encode_account(1, 100, &[0u8; 32], &empty_code_hash());
+    let storage_value = encode_bytes(&[1u8; 32]);
+    let account_value = encode_account(1, 100, &[0u8; 32], &EMPTY_CODE_HASH);
 
     let (source, _dir_source) = setup_db![mode = EthHash];
     let (empty_root, root2) = setup_2nd_commit!(
@@ -392,12 +390,12 @@ fn commit_and_verify_boundary_range(
 /// either step wrong fails with `EndRootMismatch`.
 #[test]
 fn test_change_proof_boundary_child_folds_single_storage_child() {
-    let account_value = rlp_encode_account(1, 100, &[0u8; 32], &empty_code_hash());
+    let account_value = encode_account(1, 100, &[0u8; 32], &EMPTY_CODE_HASH);
     let in_range = key_under_account(&ACCOUNT_KEY, 0x10);
     let out_of_range = key_under_account(&ACCOUNT_KEY, 0x99);
-    let slot_a = rlp_encode_storage(&[1u8; 32]);
-    let slot_b = rlp_encode_storage(&[2u8; 32]);
-    let slot_a_new = rlp_encode_storage(&[3u8; 32]);
+    let slot_a = encode_bytes(&[1u8; 32]);
+    let slot_b = encode_bytes(&[2u8; 32]);
+    let slot_a_new = encode_bytes(&[3u8; 32]);
 
     let (source, target, root1_target, _ds, _dt) = setup_source_target![mode = EthHash;
         (ACCOUNT_KEY.as_ref(), account_value.as_ref()),
@@ -435,12 +433,12 @@ fn test_change_proof_boundary_child_folds_single_storage_child() {
 /// re-derived.
 #[test]
 fn test_change_proof_added_out_of_range_slot_unfolds_in_range_slot() {
-    let account_value = rlp_encode_account(1, 100, &[0u8; 32], &empty_code_hash());
-    let account_value2 = rlp_encode_account(2, 200, &[0u8; 32], &empty_code_hash());
+    let account_value = encode_account(1, 100, &[0u8; 32], &EMPTY_CODE_HASH);
+    let account_value2 = encode_account(2, 200, &[0u8; 32], &EMPTY_CODE_HASH);
     let in_range = key_under_account(&ACCOUNT_KEY, 0x10);
     let out_of_range = key_under_account(&ACCOUNT_KEY, 0x99);
-    let slot_a = rlp_encode_storage(&[1u8; 32]);
-    let slot_b = rlp_encode_storage(&[2u8; 32]);
+    let slot_a = encode_bytes(&[1u8; 32]);
+    let slot_b = encode_bytes(&[2u8; 32]);
 
     let (source, target, root1_target, _ds, _dt) = setup_source_target![mode = EthHash;
         (ACCOUNT_KEY.as_ref(), account_value.as_ref()),

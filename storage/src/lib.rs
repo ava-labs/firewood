@@ -140,11 +140,13 @@ pub use path::TriePathAsPackedBytes;
 pub use path::TriePathFromPackedBytes;
 pub use path::TriePathFromUnpackedBytes;
 pub use path::prefix_upper_bound;
+pub use rlp::EMPTY_CODE_HASH;
 pub use rlp::NULL_RLP;
 pub use rlp::RlpError;
 pub use rlp::RlpItem;
 pub use rlp::RlpList;
 pub use rlp::check_inline_node;
+pub use rlp::encode_bytes;
 pub use rlp::encode_list;
 pub use rlp::parse_be_uint;
 pub use rlp::parse_fixed;
@@ -154,6 +156,8 @@ pub use root_store::RootStore;
 pub use test_utils::SeededRng;
 #[cfg(any(test, feature = "test_utils"))]
 pub use test_utils::TestRecorder;
+#[cfg(any(test, feature = "test_utils"))]
+pub use test_utils::encode_account;
 pub use trie_hash::InvalidTrieHashLength;
 pub use trie_hash::TrieHash;
 pub use tries::DuplicateKeyError;

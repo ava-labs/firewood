@@ -26,12 +26,14 @@ use std::collections::HashSet;
 use std::time::Duration;
 use std::time::Instant;
 
+use firewood_storage::EMPTY_CODE_HASH;
 use firewood_storage::EthHash;
 use firewood_storage::HashMode;
 use firewood_storage::PathComponent;
 use firewood_storage::SeededRng;
 use firewood_storage::TrieHash;
 use firewood_storage::U4;
+use firewood_storage::encode_account;
 use firewood_storage::replace_list_field;
 use rand::seq::SliceRandom;
 
@@ -41,8 +43,6 @@ use super::change::fuzz_common::change_proof_rejected;
 use super::change::fuzz_common::maybe_serialize_round_trip_change;
 use super::change::fuzz_common::maybe_serialize_round_trip_range;
 use super::ethhash::account_storage_key;
-use super::ethhash::empty_code_hash;
-use super::ethhash::rlp_encode_account;
 use crate::ProofNode;
 use crate::ProvenRange;
 use crate::api;
@@ -115,11 +115,11 @@ fn random_account_value(rng: &SeededRng) -> Vec<u8> {
         rng.random()
     };
     let code_hash: [u8; 32] = if rng.random_range(0..2_u32) == 0 {
-        empty_code_hash()
+        EMPTY_CODE_HASH
     } else {
         rng.random()
     };
-    rlp_encode_account(nonce, balance, &storage_root, &code_hash).to_vec()
+    encode_account(nonce, balance, &storage_root, &code_hash).to_vec()
 }
 
 /// RLP-encode a storage value of random length (1..=32 bytes), like geth's

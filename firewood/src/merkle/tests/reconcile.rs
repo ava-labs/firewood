@@ -2,7 +2,9 @@
 // See the file LICENSE.md for licensing terms.
 
 use firewood_macros::hash_mode;
+use firewood_storage::EMPTY_CODE_HASH;
 use firewood_storage::HashMode;
+use firewood_storage::encode_account;
 use test_case::test_case;
 
 use super::*;
@@ -125,17 +127,14 @@ fn test_reconcile_branch_proof_node_account_storage_root_relaxation_ethhash(
     proof_balance: u64,
     expect_reconciled: bool,
 ) {
-    use crate::merkle::tests::ethhash::empty_code_hash;
-    use crate::merkle::tests::ethhash::rlp_encode_account;
-
     // 32-byte account key == 64 nibbles == ACCOUNT_DEPTH_NIBBLES.
     let account_key = [0x11u8; 32];
     let account_nibbles = [0x1u8; 64];
 
     // The branch holds the full on-disk value. The proof value always carries a
     // different storageRoot; in the conflicting case it also differs in balance.
-    let branch_value = rlp_encode_account(1, 100, &[0xAA; 32], &empty_code_hash());
-    let proof_value = rlp_encode_account(1, proof_balance, &[0xBB; 32], &empty_code_hash());
+    let branch_value = encode_account(1, 100, &[0xAA; 32], &EMPTY_CODE_HASH);
+    let proof_value = encode_account(1, proof_balance, &[0xBB; 32], &EMPTY_CODE_HASH);
 
     let mut merkle = create_in_memory_merkle::<EthHash>();
     merkle.insert(&account_key, branch_value.clone()).unwrap();
