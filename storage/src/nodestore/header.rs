@@ -63,7 +63,9 @@ pub type RootNodeInfo = (LinearAddress, TrieHash);
 /// other functionality or data structures.
 ///
 /// When a major data format is changed, this string should be updated to
-/// indicate the new major version.
+/// indicate the new major version. A change that older databases upgrade into
+/// in place bumps the minor version instead: `firewood-v1.2` adds the header
+/// flags and commit sequence number. `firewood-v1-hfix` is the unnumbered v1.1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Zeroable, Pod)]
 #[repr(transparent)]
 pub struct Version {
@@ -72,15 +74,15 @@ pub struct Version {
 
 impl Version {
     /// The current on-disk format. Its header carries [`NodeStoreHeader`] flags.
-    const V2: Self = Self::from_static(b"firewood-v2\0\0\0\0\0");
+    const V1_2: Self = Self::from_static(b"firewood-v1.2\0\0\0");
 
     /// Construct a [`Version`] instance for the current build of firewood.
     pub const fn new() -> Self {
-        Self::V2
+        Self::V1_2
     }
 
-    const fn is_v2(self) -> bool {
-        self.as_u128() == Self::V2.as_u128()
+    const fn is_v1_2(self) -> bool {
+        self.as_u128() == Self::V1_2.as_u128()
     }
 
     /// Validates that the version identifier is valid and compatible with the current
@@ -91,7 +93,7 @@ impl Version {
     /// Returns an error if the version is not recognized as one of the known
     /// valid versions.
     pub fn validate(self) -> Result<(), Error> {
-        if self.is_v2() || Self::VALID_V1_VERSIONS.contains(&self) {
+        if self.is_v1_2() || Self::VALID_V1_VERSIONS.contains(&self) {
             debug!("Database version {:?} is valid.", self.as_str());
             Ok(())
         } else {
@@ -118,7 +120,7 @@ impl Version {
     }
 
     const fn has_extended_header_fields(self) -> bool {
-        self.is_v2()
+        self.is_v1_2()
             || self.as_u128() == const { Self::VALID_V1_VERSIONS[0].as_u128() }
             || self.as_u128() == const { Self::VALID_V1_VERSIONS[1].as_u128() }
     }
@@ -128,10 +130,10 @@ impl Version {
     ///
     /// The `firewood-v1-hfix` version persists correct storageRoot values
     /// during hashing, so recomputation is not needed. All older versions
-    /// require it. A `firewood-v2` database records the answer in its header
+    /// require it. A `firewood-v1.2` database records the answer in its header
     /// flags instead; see [`NodeStoreHeader::must_recompute_storage_hash`].
-    pub const fn must_recompute_storage_hash(self) -> bool {
-        !self.is_v2() && self.as_u128() != const { Self::VALID_V1_VERSIONS[0].as_u128() }
+    pub(crate) const fn must_recompute_storage_hash(self) -> bool {
+        !self.is_v1_2() && self.as_u128() != const { Self::VALID_V1_VERSIONS[0].as_u128() }
     }
 
     const fn from_static(bytes: &'static [u8; 16]) -> Self {
@@ -343,9 +345,9 @@ pub struct NodeStoreHeader {
     /// equal to `firewood-v1`, this field may contain uninitialized data and
     /// must be ignored.
     git_describe: GitDescribe,
-    /// Added in `firewood-v2`, like every field after it. A database written
-    /// before v2 may end where `flags` starts, so these fields are read only
-    /// for v2 and are zero otherwise: no flags and no `last_seq`.
+    /// Added in `firewood-v1.2`, like every field after it. A database written
+    /// before v1.2 may end where `flags` starts, so these fields are read only
+    /// for v1.2 and are zero otherwise: no flags and no `last_seq`.
     flags: HeaderFlags,
     /// The sequence number of the newest root written with a root footer, or
     /// `None` before the first. Each footer takes the next number, so it only
@@ -354,7 +356,7 @@ pub struct NodeStoreHeader {
 }
 
 bitfield! {
-    /// Bit flags in a `firewood-v2` header.
+    /// Bit flags in a `firewood-v1.2` header.
     #[derive(Clone, Copy, PartialEq, Eq, Zeroable, Pod)]
     #[repr(transparent)]
     struct HeaderFlags(u64);
@@ -429,23 +431,23 @@ impl NodeStoreHeader {
         })
     }
 
-    /// Length of a header before `firewood-v2`, which ends where `flags` starts.
-    const PRE_V2_LEN: usize = std::mem::offset_of!(NodeStoreHeader, flags);
+    /// Length of a header before `firewood-v1.2`, which ends where `flags` starts.
+    const PRE_V1_2_LEN: usize = std::mem::offset_of!(NodeStoreHeader, flags);
 
     /// Reads a header from the start of `reader`.
     ///
-    /// A database written before `firewood-v2` may end where `flags` starts,
-    /// so the v2 fields are read only for a v2 header and left zeroed
+    /// A database written before `firewood-v1.2` may end where `flags` starts,
+    /// so the v1.2 fields are read only for a v1.2 header and left zeroed
     /// otherwise.
     fn read_from(reader: &mut impl Read) -> std::io::Result<Self> {
         let mut this = bytemuck::zeroed::<Self>();
-        // `PRE_V2_LEN` is a field offset, so the header is always at least
+        // `PRE_V1_2_LEN` is a field offset, so the header is always at least
         // that long.
-        let (pre_v2, _) = bytemuck::bytes_of_mut(&mut this)
-            .split_first_chunk_mut::<{ NodeStoreHeader::PRE_V2_LEN }>()
-            .ok_or_else(|| std::io::Error::other("header is shorter than its pre-v2 fields"))?;
-        reader.read_exact(pre_v2)?;
-        if this.version.is_v2() {
+        let (pre_v1_2, _) = bytemuck::bytes_of_mut(&mut this)
+            .split_first_chunk_mut::<{ NodeStoreHeader::PRE_V1_2_LEN }>()
+            .ok_or_else(|| std::io::Error::other("header is shorter than its pre-v1.2 fields"))?;
+        reader.read_exact(pre_v1_2)?;
+        if this.version.is_v1_2() {
             reader.read_exact(bytemuck::bytes_of_mut(&mut this.flags))?;
             reader.read_exact(bytemuck::bytes_of_mut(&mut this.last_seq))?;
         }
@@ -472,15 +474,15 @@ impl NodeStoreHeader {
         }
     }
 
-    /// Upgrades a header written before `firewood-v2` in place.
+    /// Upgrades a header written before `firewood-v1.2` in place.
     ///
     /// `root_hash` is the hash of the root at `root_address`. Versions before
     /// v0.1.0 don't record it, so the caller computes it. The existing root has
     /// no footer, so the first root written after the upgrade starts a chain.
     ///
     /// Returns `true` if the header changed and must be written back.
-    pub fn upgrade_to_v2(&mut self, root_hash: Option<TrieHash>) -> bool {
-        if self.version.is_v2() {
+    pub fn upgrade_to_v1_2(&mut self, root_hash: Option<TrieHash>) -> bool {
+        if self.version.is_v1_2() {
             return false;
         }
         if !self.version.has_extended_header_fields() {
@@ -649,7 +651,7 @@ impl NodeStoreHeader {
     /// storage-root hashes at proof-generation time.
     #[must_use]
     pub fn must_recompute_storage_hash(&self) -> bool {
-        if self.version.is_v2() {
+        if self.version.is_v1_2() {
             self.flags.legacy_storage_hash()
         } else {
             self.version.must_recompute_storage_hash()
@@ -884,15 +886,15 @@ mod tests {
         assert_eq!(header.must_recompute_storage_hash(), recompute);
     }
 
-    /// A database written before `firewood-v2` without `truncate` ends where
+    /// A database written before `firewood-v1.2` without `truncate` ends where
     /// `flags` starts when it holds only a header.
     #[test]
-    fn read_from_storage_accepts_an_unpadded_pre_v2_header() {
+    fn read_from_storage_accepts_an_unpadded_pre_v1_2_header() {
         let mut header = NodeStoreHeader::new(NodeHashAlgorithm::Ethereum);
         header.version = Version {
             bytes: *b"firewood-v1-hfix",
         };
-        let unpadded = &bytemuck::bytes_of(&header)[..NodeStoreHeader::PRE_V2_LEN];
+        let unpadded = &bytemuck::bytes_of(&header)[..NodeStoreHeader::PRE_V1_2_LEN];
         let storage = MemStore::new(unpadded.to_vec());
 
         let read =
@@ -904,9 +906,9 @@ mod tests {
     }
 
     #[test]
-    fn read_from_storage_requires_v2_flags() {
+    fn read_from_storage_requires_v1_2_flags() {
         let header = NodeStoreHeader::new(NodeHashAlgorithm::MerkleDB);
-        let unpadded = &bytemuck::bytes_of(&header)[..NodeStoreHeader::PRE_V2_LEN];
+        let unpadded = &bytemuck::bytes_of(&header)[..NodeStoreHeader::PRE_V1_2_LEN];
         let storage = MemStore::new(unpadded.to_vec());
 
         let error =
@@ -941,21 +943,21 @@ mod tests {
     #[test_case(*b"firewood-v1-hfix", false; "hfix")]
     #[test_case(*b"firewood-v1\0\0\0\0\0", true; "v1")]
     #[test_case(*b"firewood 0.0.18\0", true; "legacy")]
-    fn upgrade_to_v2_keeps_storage_hash_behavior(bytes: [u8; 16], recompute: bool) {
+    fn upgrade_to_v1_2_keeps_storage_hash_behavior(bytes: [u8; 16], recompute: bool) {
         let mut header = NodeStoreHeader::new(NodeHashAlgorithm::MerkleDB);
         header.version = Version { bytes };
-        // Before v2 these bytes were never written and may hold anything.
+        // Before v1.2 these bytes were never written and may hold anything.
         header.flags = HeaderFlags(u64::MAX);
         header.root_address = LinearAddress::new(NodeStoreHeader::SIZE);
         let hash = TrieHash::from([7; 32]);
 
-        assert!(header.upgrade_to_v2(Some(hash.clone())));
+        assert!(header.upgrade_to_v1_2(Some(hash.clone())));
         assert_eq!(header.version, Version::new());
         assert_eq!(header.must_recompute_storage_hash(), recompute);
         assert!(!header.flags.head_has_footer());
         assert_eq!(header.last_seq, None);
         assert_eq!(header.root_hash(), Some(hash));
-        assert!(!header.upgrade_to_v2(None));
+        assert!(!header.upgrade_to_v1_2(None));
     }
 
     #[test_case(*b"firewood-v1-hfix", true; "current")]

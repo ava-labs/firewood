@@ -252,9 +252,9 @@ impl<H: HashMode> RevisionManager<H> {
             DeletedNodeTracking::Enabled
         };
         let nodestore = NodeStore::open(&header, storage.clone(), deleted_node_tracking)?;
-        if header.upgrade_to_v2(nodestore.root_hash()) {
+        if header.upgrade_to_v1_2(nodestore.root_hash()) {
             header.flush_to(storage.as_ref())?;
-            info!("upgraded database header to firewood-v2");
+            info!("upgraded database header to firewood-v1.2");
         }
         let in_memory_revisions = Self::recover_revisions(nodestore, &mut header, &config);
         let root_store = config
@@ -471,8 +471,8 @@ impl<H: HashMode> RevisionManager<H> {
                 Ok(oldest) => {
                     // Recovery can reach only a root persisted with a footer.
                     expired = oldest.persisted_seq().or(expired);
-                    // Archive mode tracks no deleted nodes, so there is nothing to free.
-                    if oldest.deleted_len() != 0 {
+                    // With a root store, nodes are retained for later lookup and never freed.
+                    if self.root_store.is_none() {
                         reaps.push(oldest);
                     }
                 }
