@@ -13,7 +13,7 @@ recovery from process crashes, not from power loss or kernel crashes.
 
 | Path | Contents |
 | --- | --- |
-| `run.sh` | Driver for local runs; `./chaos/run.sh help` documents it |
+| `run.sh` | Driver for local runs and CI; `./chaos/run.sh help` documents it |
 | `mesh-values.json` | Helm values for the single-node cluster |
 | `verdict.jq` | Matches terminations to successful injections |
 | `test-setup.sh`, `test-verdict.sh` | Cluster-free regression tests for the driver |
@@ -21,6 +21,7 @@ recovery from process crashes, not from power loss or kernel crashes.
 | `entrypoint.sh` | Container entrypoint: restarts, event log, final result |
 | `Dockerfile`, `kind.yaml`, `k8s/workload.yaml` | Image, cluster, and workload StatefulSet |
 | `k8s/scenarios/*.yaml` | One file per scenario, containing one or more Chaos Mesh schedules |
+| `../.github/workflows/chaos-mesh.yaml` | CI: every scenario daily, or chosen scenarios on demand |
 
 ## Usage
 
@@ -42,6 +43,10 @@ the deployed chart version and values match, then waits for the controller
 and daemon. The single-node cluster runs one controller and omits the
 dashboard and DNS server.
 
+On failure, CI runs `./chaos/run.sh diagnostics` even if cluster setup or
+image loading failed. The scenario artifact includes runner disk usage,
+Kubernetes state and kind logs under `infrastructure/` when available.
+
 ### Reproducing a failure
 
 A failed scenario saves the database and commit log in `data.tar.gz`. To rerun
@@ -53,7 +58,8 @@ cargo run --release -p firewood-chaos -- \
     --db-dir dir/db --commit-log dir/meta/commits.log --seed <seed> --batches 1
 ```
 
-To repeat a whole run, rerun the scenario with the same `SEED`.
+To repeat a whole run, rerun the scenario with the same `SEED`, locally or
+through the workflow's manual dispatch; CI always uses the default `BATCHES`.
 Crash timing is not deterministic, so a repeat replays the same operations but
 not the same crash points.
 
@@ -112,7 +118,7 @@ fail the run even if a later incarnation completes.
 
 Add a Chaos Mesh `Schedule` to `k8s/scenarios/` and a matching check in
 `verdict.jq` with cases in `test-verdict.sh`.
-`run.sh all` picks up the scenario by name. Select the workload
+`run.sh all` and CI pick up the scenario by name. Select the workload
 with `labelSelectors: {app: firewood-workload}` in namespace `firewood-chaos`, and check each of the following, since Chaos
 Mesh defaults can silently stop a scenario from injecting anything:
 
@@ -143,7 +149,7 @@ restart; `starts` in the summary shows how many times.
 
 - `cargo test -p firewood-chaos`
 - `./chaos/test-setup.sh` and `./chaos/test-verdict.sh`
-- `shellcheck chaos/*.sh`
+- `shellcheck chaos/*.sh` and `actionlint .github/workflows/chaos-mesh.yaml`
 - `TIMEOUT_SECS=30 ./chaos/run.sh run container-kill` must fail and leave the
   diagnostic files, and `data.tar.gz` must pass the reproduce command above.
 - `./chaos/run.sh all` must pass.

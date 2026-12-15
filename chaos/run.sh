@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Drives Firewood crash-recovery tests on kind. Run `./chaos/run.sh help` for usage.
+# Drives Firewood's crash-recovery tests under Chaos Mesh on a kind cluster,
+# locally and in .github/workflows/chaos-mesh.yaml. Run `./chaos/run.sh help`
+# for usage.
 set -euo pipefail
 
 CHAOS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -28,10 +30,15 @@ injects the faults a scenario describes. Run from the repository root.
 Commands:
   up                  Create the kind cluster and install Chaos Mesh.
                       Reuse a healthy cluster and matching release.
-  build               Build the workload image and load it into the cluster.
+  build [--no-load]   Build the workload image and load it into the cluster.
                       Rerun after changing Firewood or the workload.
+                      --no-load only builds, for when there is no cluster.
+  load [archive]      Load the image into the cluster, or load a
+                      \`docker save\` archive instead.
+  list                Print the scenario names (chaos/k8s/scenarios/*.yaml).
   run <scenario>...   Run the named scenarios, one after another.
   all                 Run every scenario.
+  diagnostics         Save runner and cluster diagnostics under RESULTS_DIR.
   down                Delete the cluster.
   help                Print this help.
 
@@ -112,13 +119,41 @@ up() {
     kc -n chaos-mesh rollout status daemonset/chaos-daemon --timeout=120s
 }
 
+# CI can fail before run_scenario installs its trap, even before the API
+# server starts. Keep each source independent of the others.
+diagnostics() {
+    local dir="$RESULTS_DIR/infrastructure"
+    mkdir -p "$dir"
+    {
+        date -u
+        uname -a
+        df -h
+        docker system df
+        docker ps -a
+        kind get clusters
+    } >"$dir/runner.txt" 2>&1 || true
+    {
+        kc --request-timeout=10s describe nodes
+        kc --request-timeout=10s get pods -A -o wide
+        kc --request-timeout=10s get events -A --sort-by=.lastTimestamp
+    } >"$dir/kubernetes.txt" 2>&1 || true
+    docker logs --tail=2000 "$CLUSTER-control-plane" >"$dir/control-plane.log" 2>&1 || true
+    kind export logs --name "$CLUSTER" "$dir/kind" >"$dir/kind-export.log" 2>&1 || true
+    echo "Infrastructure diagnostics saved to $dir"
+}
+
 build() {
+    [[ "${1:---no-load}" == --no-load ]] || { echo "build: unknown option '$1'" >&2; exit 1; }
     docker buildx build --load -f "$CHAOS_DIR/Dockerfile" -t "$IMAGE" "$REPO_DIR"
-    load
+    [[ "${1:-}" == --no-load ]] || load
 }
 
 load() {
-    kind load docker-image --name "$CLUSTER" "$IMAGE"
+    if (($#)); then
+        kind load image-archive --name "$CLUSTER" "$1"
+    else
+        kind load docker-image --name "$CLUSTER" "$IMAGE"
+    fi
 }
 
 list() {
@@ -272,6 +307,15 @@ summarize() {
     [[ -z "$reason" ]] || verdict=FAIL
     echo "$verdict $name${reason:+: $reason}"
 
+    if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+        if [[ ! -s "$GITHUB_STEP_SUMMARY" ]]; then
+            printf '%s\n' \
+                "| Scenario | Verdict | Result | Seed | Starts | Errors | High watermark |" \
+                "| --- | --- | --- | --- | --- | --- | --- |" >>"$GITHUB_STEP_SUMMARY"
+        fi
+        echo "| $name | $verdict${reason:+: $reason} | $outcome | $SEED | $starts | $errors | ${watermark:-n/a} |" \
+            >>"$GITHUB_STEP_SUMMARY"
+    fi
     [[ -z "$reason" ]]
 }
 
@@ -283,7 +327,7 @@ run_all() {
     [[ "$SEED" =~ ^[0-9]+$ ]] || { echo "SEED must be an unsigned integer" >&2; return 1; }
     for name in "$@"; do
         [[ "$name" =~ ^[a-z0-9-]+$ && -f "$SCENARIO_DIR/$name.yaml" ]] || {
-            echo "unknown scenario '$name'; see \`$0 help\`" >&2
+            echo "unknown scenario '$name'; see \`$0 list\`" >&2
             return 1
         }
     done
@@ -307,10 +351,13 @@ cmd="${1:-}"
 shift || true
 case "$cmd" in
     up) up ;;
-    build) build ;;
+    diagnostics) diagnostics ;;
+    load) load "$@" ;;
+    build) build "$@" ;;
+    list) list ;;
     down) kind delete cluster --name "$CLUSTER" ;;
     run)
-        (($#)) || { echo "run: name at least one scenario; see \`$0 help\`" >&2; exit 1; }
+        (($#)) || { echo "run: name at least one scenario; see \`$0 list\`" >&2; exit 1; }
         run_all "$@"
         ;;
     all) mapfile -t scenarios < <(list) && run_all "${scenarios[@]}" ;;
