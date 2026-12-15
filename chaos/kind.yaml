@@ -1,0 +1,15 @@
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+    # Pinned so a kind or runner-image upgrade cannot change Kubernetes under
+    # the scenarios.
+    image: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+    kubeadmConfigPatches:
+      # Every injected crash restarts the workload container. The default
+      # CrashLoopBackOff doubles the restart delay up to 5 minutes, which would
+      # soon spend more time waiting than running.
+      - |
+        kind: KubeletConfiguration
+        crashLoopBackOff:
+          maxContainerRestartPeriod: 1s

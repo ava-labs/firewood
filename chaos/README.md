@@ -1,15 +1,61 @@
-# Crash-Recovery Workload
+# Crash-Recovery Testing with Chaos Mesh
 
-Run the workload against a local database and restart it with the same
-arguments to verify the recovered state.
-
-```bash
-cargo run --release -p firewood-chaos -- --db-dir db --commit-log commits.log --seed 42
-```
+This directory tests whether Firewood recovers a correct database after its
+process dies unexpectedly. A workload commits random batches to Firewood in a
+single pod of a [kind] cluster while [Chaos Mesh] kills the container.
+After each restart the workload checks the recovered database.
 
 The faults kill a process or fail a system call; the machine itself never goes
 down. That matches Firewood's guarantee: Firewood does not fsync, so it promises
 recovery from process crashes, not from power loss or kernel crashes.
+
+## Layout
+
+| Path | Contents |
+| --- | --- |
+| `run.sh` | Driver for local runs; `./chaos/run.sh help` documents it |
+| `mesh-values.json` | Helm values for the single-node cluster |
+| `verdict.jq` | Matches terminations to successful injections |
+| `test-setup.sh`, `test-verdict.sh` | Cluster-free regression tests for the driver |
+| `src/main.rs` | The workload binary (`firewood-chaos` crate) |
+| `entrypoint.sh` | Container entrypoint: restarts, event log, final result |
+| `Dockerfile`, `kind.yaml`, `k8s/workload.yaml` | Image, cluster, and workload StatefulSet |
+| `k8s/scenarios/*.yaml` | One file per scenario, containing one or more Chaos Mesh schedules |
+
+## Usage
+
+You need access to Docker with buildx, Bash 4+, `kind`, `kubectl`, `helm`,
+`jq` 1.6+, and `envsubst`. From the repository root:
+
+```bash
+./chaos/run.sh up                    # kind cluster + Chaos Mesh, about 2 minutes
+./chaos/run.sh build                 # build the image and load it into kind
+./chaos/run.sh run container-kill    # or: ./chaos/run.sh all
+./chaos/run.sh down
+```
+
+`./chaos/run.sh help` lists every command, the environment variables that tune
+a run, and the files each run writes.
+
+`up` checks the Kubernetes API and node readiness. It skips Helm changes when
+the deployed chart version and values match, then waits for the controller
+and daemon. The single-node cluster runs one controller and omits the
+dashboard and DNS server.
+
+### Reproducing a failure
+
+A failed scenario saves the database and commit log in `data.tar.gz`. To rerun
+the recovery checks against that state without Kubernetes, unpack it into
+`dir` and run:
+
+```bash
+cargo run --release -p firewood-chaos -- \
+    --db-dir dir/db --commit-log dir/meta/commits.log --seed <seed> --batches 1
+```
+
+To repeat a whole run, rerun the scenario with the same `SEED`.
+Crash timing is not deterministic, so a repeat replays the same operations but
+not the same crash points.
 
 ## How it works
 
@@ -35,8 +81,56 @@ verified root before starting batch `k + 1`. A crash can therefore leave at
 most one unlogged batch. In the other direction, the log can lead the
 recovered database by up to `max_persistence_gap` batches.
 
+The workload, `entrypoint.sh`, and `run.sh` share an exit-code contract:
+
+| Workload exit | Meaning | Result |
+| --- | --- | --- |
+| `0` | every batch committed and verified | `COMPLETE`; the pod then idles |
+| `2` | database `EIO` (fails this scenario) | container restarts and recovers |
+| `3` | failed check, commit-log error, or unexpected database error | `VIOLATION`; the pod then idles |
+| `137` | SIGKILL, including the OOM killer | container restarts and recovers |
+| anything else | for example a panic (`101`) | `VIOLATION`; the pod then idles |
+
+- **Crashes leak space.** The checker reports space that a crash orphaned.
+  Recovered data is still correct, so leaks pass check 1; each run reports the
+  database's high watermark instead.
+
+## Scenarios
+
+| Scenario | Fault |
+| --- | --- |
+| `container-kill` | SIGKILL the container every 20s |
+
+A pass requires completion, a restart, and evidence of the requested fault.
+The driver samples pod terminations and Chaos Mesh child resources every
+five seconds into `evidence.jsonl`. `verdict.jq` matches successful injections
+to terminations before the last workload start. It allows five seconds for a
+container kill acknowledgement. Recorded violations and unexpected exits
+fail the run even if a later incarnation completes.
+
+### Adding a scenario
+
+Add a Chaos Mesh `Schedule` to `k8s/scenarios/` and a matching check in
+`verdict.jq` with cases in `test-verdict.sh`.
+`run.sh all` picks up the scenario by name. Select the workload
+with `labelSelectors: {app: firewood-workload}` in namespace `firewood-chaos`, and check each of the following, since Chaos
+Mesh defaults can silently stop a scenario from injecting anything:
+
+- **Use `concurrencyPolicy: Allow`.** A PodChaos without a `duration` stays
+  active forever, and under `Forbid` it blocks every later run of the schedule.
+- **Fire often enough to matter.** A scenario fails unless its fault forces a
+  restart, and a default run lasts only a few minutes.
+
+Then run it with `./chaos/run.sh run <name>`. A pass shows the fault forced a
+restart; `starts` in the summary shows how many times.
+
 ## Invariants
 
+- **One process on `/data` at a time.** Kubernetes does not guarantee that a
+  previous incarnation's processes are gone when the next starts. Firewood and
+  the workload's checker lock the database file, but other readers, such as the
+  inspector pod in `run.sh` or a manual `fwdctl check`, do not. Anything that
+  reads or writes `/data` must hold `/data/meta/lock`.
 - **Batch generation depends only on the seed and the batch index.** Reading
   database state or any other randomness breaks checks 2 and 3.
 - **Workload keys never start with `0xff`,** which keeps every operation away
@@ -48,3 +142,17 @@ recovered database by up to `max_persistence_gap` batches.
 ## Validating a change
 
 - `cargo test -p firewood-chaos`
+- `./chaos/test-setup.sh` and `./chaos/test-verdict.sh`
+- `shellcheck chaos/*.sh`
+- `TIMEOUT_SECS=30 ./chaos/run.sh run container-kill` must fail and leave the
+  diagnostic files, and `data.tar.gz` must pass the reproduce command above.
+- `./chaos/run.sh all` must pass.
+
+## References
+
+- [Chaos Mesh documentation][chaos-mesh-docs]: `Schedule` and `PodChaos`
+- [kind documentation][kind]
+
+[kind]: https://kind.sigs.k8s.io/
+[Chaos Mesh]: https://chaos-mesh.org/
+[chaos-mesh-docs]: https://chaos-mesh.org/docs/

@@ -53,7 +53,7 @@ fwdctl/               # CLI tool for interacting with Firewood databases
 └── launch/           # Launch stage config and host setup scripts used by `fwdctl launch`
 benchmark/            # Performance benchmarking suite
 └── bootstrap/        # Script for running C-Chain reexecution benchmark on an EC2 instance.
-chaos/                # Deterministic crash-recovery workload
+chaos/                # Crash-recovery tests: a workload run under Chaos Mesh on kind
 ```
 
 ## Important Terminology

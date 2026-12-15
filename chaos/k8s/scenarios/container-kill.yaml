@@ -1,0 +1,19 @@
+# SIGKILL the workload container every 20s.
+apiVersion: chaos-mesh.org/v1alpha1
+kind: Schedule
+metadata:
+  name: container-kill
+  namespace: firewood-chaos
+spec:
+  schedule: '@every 20s'
+  concurrencyPolicy: Allow
+  historyLimit: 3
+  type: PodChaos
+  podChaos:
+    action: container-kill
+    mode: one
+    containerNames: [workload]
+    selector:
+      namespaces: [firewood-chaos]
+      labelSelectors:
+        app: firewood-workload

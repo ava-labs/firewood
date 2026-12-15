@@ -1,0 +1,53 @@
+# Rendered by run.sh with envsubst.
+#
+# A one-replica StatefulSet restarts a killed container in place on the same
+# volume, after the restart delay kind.yaml caps. A Job's restart delay grows
+# with every failed pod instead. entrypoint.sh keeps a finished workload from
+# rerunning, and run.sh polls the result it records.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: firewood-data
+  namespace: firewood-chaos
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: firewood-workload
+  namespace: firewood-chaos
+spec:
+  replicas: 1
+  serviceName: firewood-workload
+  selector:
+    matchLabels:
+      app: firewood-workload
+  template:
+    metadata:
+      labels:
+        app: firewood-workload
+    spec:
+      terminationGracePeriodSeconds: 0
+      containers:
+        - name: workload
+          image: ${IMAGE}
+          imagePullPolicy: Never
+          args:
+            - --seed=${SEED}
+            - --batches=${BATCHES}
+          resources:
+            requests:
+              memory: 64Mi
+            limits:
+              memory: ${MEMORY_LIMIT}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: firewood-data

@@ -106,3 +106,4 @@ tags
 # Dev Container CLI feature lockfile (regenerated per build; pinning
 # feature digests would defeat the major-version auto-update strategy)
 .devcontainer/devcontainer-lock.json
+chaos/results/

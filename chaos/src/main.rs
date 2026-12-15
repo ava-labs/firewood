@@ -279,7 +279,7 @@ fn non_empty_root(db: &dyn DynDb) -> Option<api::HashKey> {
 /// as it was opened. Leaked areas are tolerated: every crash currently
 /// orphans some space, a known bug. Only injected EIO is restartable.
 ///
-/// Prints `CHECK leaked=<bool> high_watermark=<bytes>`.
+/// Prints `CHECK leaked=<bool> high_watermark=<bytes>`, which `run.sh` reads.
 fn check_structure(db: &dyn DynDb) -> Result<(), Failure> {
     let report = db.check(CheckOpt {
         hash_check: true,
