@@ -424,7 +424,7 @@ impl<K: MutableKind, S: ReadableStorage, H: HashMode> NodeStore<Mutable<K>, S, H
         let arc_wrapped_node = match node.persisted_address() {
             Some(addr) => match self.storage.take_cached_node(addr) {
                 Some(cached) => cached,
-                None => self.read_node_with_num_bytes_from_disk(addr)?.0,
+                None => self.read_node_uncached(addr)?,
             },
             None => node.as_shared_node(self)?,
         };
@@ -1396,26 +1396,30 @@ fn area_index_and_size<S: ReadableStorage>(
     storage: &S,
     addr: LinearAddress,
 ) -> Result<(AreaIndex, u64), FileIoError> {
-    let mut area_stream = storage.stream_from(addr.get())?;
+    let index = read_area_index(storage, &mut storage.stream_from(addr.get())?)?;
+    Ok((index, index.size()))
+}
 
-    let index: AreaIndex = AreaIndex::new(area_stream.read_byte().map_err(|e| {
+/// Reads the area size index from `stream`, positioned at the start of an area.
+fn read_area_index<S: ReadableStorage>(
+    storage: &S,
+    stream: &mut impl OffsetReader,
+) -> Result<AreaIndex, FileIoError> {
+    let addr = stream.offset();
+    AreaIndex::new(stream.read_byte().map_err(|e| {
         storage.file_io_error(
             Error::new(ErrorKind::InvalidData, e),
-            addr.get(),
-            Some("area_index_and_size".to_owned()),
+            addr,
+            Some("read_area_index".to_owned()),
         )
     })?)
     .ok_or_else(|| {
         storage.file_io_error(
             Error::new(ErrorKind::InvalidData, "invalid area index"),
-            addr.get(),
-            Some("area_index_and_size".to_owned()),
+            addr,
+            Some("read_area_index".to_owned()),
         )
-    })?;
-
-    let size = index.size();
-
-    Ok((index, size))
+    })
 }
 
 impl<T, S: ReadableStorage, H: HashMode> NodeStore<T, S, H> {
@@ -1434,7 +1438,7 @@ impl<T, S: ReadableStorage, H: HashMode> NodeStore<T, S, H> {
             return Ok(node);
         }
 
-        let (node, _) = self.read_node_with_num_bytes_from_disk(addr)?;
+        let node = self.read_node_uncached(addr)?;
 
         match self.storage.cache_read_strategy() {
             CacheReadStrategy::All => {
@@ -1451,50 +1455,61 @@ impl<T, S: ReadableStorage, H: HashMode> NodeStore<T, S, H> {
         Ok(node)
     }
 
-    pub(crate) fn read_node_with_num_bytes_from_disk(
+    /// Reads the node at `addr` without the cache.
+    pub(crate) fn read_node_uncached(
         &self,
         addr: LinearAddress,
-    ) -> Result<(SharedNode, u64), FileIoError> {
+    ) -> Result<SharedNode, FileIoError> {
         debug_assert!(addr.is_aligned());
-
-        // saturating because there is no way we can be reading at u64::MAX
-        // and this will fail very soon afterwards
-        let actual_addr = addr.get().saturating_add(1); // skip the length byte
-
-        let _span = fastrace::local::LocalSpan::enter_with_local_parent("read_and_deserialize");
-
-        let mut area_stream = self.storage.stream_from(actual_addr)?;
-        let offset_before = area_stream.offset();
-        let node: SharedNode = Node::from_reader::<H>(&mut area_stream)
-            .map_err(|e| {
-                self.storage
-                    .file_io_error(e, actual_addr, Some("read_node_from_disk".to_owned()))
-            })?
-            .into();
-        let length = area_stream
-            .offset()
-            .checked_sub(offset_before)
-            .ok_or_else(|| {
-                self.storage.file_io_error(
-                    Error::other("Reader offset went backwards"),
-                    actual_addr,
-                    Some("read_node_with_num_bytes_from_disk".to_owned()),
-                )
-            })?;
-        Ok((node, length.saturating_add(1))) // add 1 for the area size index byte
+        // Skip the area size index, which this path doesn't need.
+        let mut stream = self.storage.stream_from(addr.get().saturating_add(1))?;
+        Ok(self.read_node_from_stream(&mut stream)?.0)
     }
 
-    /// Returns (index, `area_size`) for the stored area at `addr`.
-    /// `index` is the index of `area_size` in the array of valid block sizes.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`FileIoError`] if the area cannot be read.
-    pub fn area_index_and_size(
+    /// Opens a stream at the start of the area at `addr`.
+    pub(crate) fn area_stream(
         &self,
         addr: LinearAddress,
-    ) -> Result<(AreaIndex, u64), FileIoError> {
-        area_index_and_size(self.storage.as_ref(), addr)
+    ) -> Result<impl OffsetReader, FileIoError> {
+        debug_assert!(addr.is_aligned());
+        self.storage.stream_from(addr.get())
+    }
+
+    /// Reads the area size index from `stream`, positioned at the start of an
+    /// area.
+    pub(crate) fn read_area_index(
+        &self,
+        stream: &mut impl OffsetReader,
+    ) -> Result<AreaIndex, FileIoError> {
+        read_area_index(self.storage.as_ref(), stream)
+    }
+
+    /// Reads a node from `stream`, positioned just after the area size index.
+    /// Returns the node and its length counting the index byte.
+    pub(crate) fn read_node_from_stream(
+        &self,
+        stream: &mut impl OffsetReader,
+    ) -> Result<(SharedNode, u64), FileIoError> {
+        let _span = fastrace::local::LocalSpan::enter_with_local_parent("read_and_deserialize");
+
+        let offset_before = stream.offset();
+        let node: SharedNode = Node::from_reader::<H>(stream)
+            .map_err(|e| {
+                self.storage.file_io_error(
+                    e,
+                    offset_before,
+                    Some("read_node_from_stream".to_owned()),
+                )
+            })?
+            .into();
+        let length = stream.offset().checked_sub(offset_before).ok_or_else(|| {
+            self.storage.file_io_error(
+                Error::other("Reader offset went backwards"),
+                offset_before,
+                Some("read_node_from_stream".to_owned()),
+            )
+        })?;
+        Ok((node, length.saturating_add(1))) // add 1 for the area size index byte
     }
 }
 

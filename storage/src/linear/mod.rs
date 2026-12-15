@@ -280,6 +280,7 @@ pub trait WritableStorage: ReadableStorage {
 }
 
 pub trait OffsetReader: Read {
+    /// The storage address of the next byte to read.
     fn offset(&self) -> u64;
 }
 
