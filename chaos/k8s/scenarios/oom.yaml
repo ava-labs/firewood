@@ -1,0 +1,26 @@
+# Fill the container's memory for 20s of every 30s. The stressor is shielded
+# from the OOM killer, so the kernel kills the workload instead: a crash when
+# an allocation fails rather than at a timer.
+apiVersion: chaos-mesh.org/v1alpha1
+kind: Schedule
+metadata:
+  name: oom
+  namespace: firewood-chaos
+spec:
+  schedule: '@every 30s'
+  concurrencyPolicy: Allow
+  historyLimit: 3
+  type: StressChaos
+  stressChaos:
+    mode: one
+    containerNames: [workload]
+    duration: 20s
+    stressors:
+      memory:
+        workers: 1
+        size: 100%
+        oomScoreAdj: -1000
+    selector:
+      namespaces: [firewood-chaos]
+      labelSelectors:
+        app: firewood-workload

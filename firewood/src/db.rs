@@ -290,6 +290,10 @@ impl<H: HashMode> api::DynDb for Db<H> {
         }
     }
 
+    fn check(&self, opt: CheckOpt) -> CheckerReport {
+        Db::check(self, opt)
+    }
+
     fn close(self: Box<Self>) -> Result<(), api::Error> {
         Db::close(*self)
     }
@@ -2196,12 +2200,14 @@ mod test {
             }];
             db.propose(batch).unwrap().commit().unwrap();
             db.manager.wait_persisted();
-            db.check(CheckOpt {
-                hash_check: false,
-                progress_bar: None,
-            })
-            .db_stats
-            .high_watermark
+            let dynamic: &dyn api::DynDb = &*db;
+            dynamic
+                .check(CheckOpt {
+                    hash_check: false,
+                    progress_bar: None,
+                })
+                .db_stats
+                .high_watermark
         };
 
         // Until the first reap, nothing is free, so every commit grows the file.

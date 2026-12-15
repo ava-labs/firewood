@@ -21,6 +21,13 @@ pub const EMPTY_TRIE_ROOT: [u8; 32] = [
     0x5b, 0x48, 0xe0, 0x1b, 0x99, 0x6c, 0xad, 0xc0, 0x01, 0x62, 0x2f, 0xb5, 0xe3, 0x63, 0xb4, 0x21,
 ];
 
+/// `keccak256("")` — the `codeHash` of an account with no contract code:
+/// `0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470`
+pub const EMPTY_CODE_HASH: [u8; 32] = [
+    0xc5, 0xd2, 0x46, 0x01, 0x86, 0xf7, 0x23, 0x3c, 0x92, 0x7e, 0x7d, 0xb2, 0xdc, 0xc7, 0x03, 0xc0,
+    0xe5, 0x00, 0xb6, 0x53, 0xca, 0x82, 0x27, 0x3b, 0x7b, 0xfa, 0xd8, 0x04, 0x5d, 0x85, 0xa4, 0x70,
+];
+
 /// Errors produced while decoding RLP.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum RlpError {
@@ -113,6 +120,15 @@ pub fn encode_list(items: &[RlpItem<'_>]) -> Box<[u8]> {
         item.write_into(&mut out);
     }
     debug_assert_eq!(out.len(), total);
+    out.into_boxed_slice()
+}
+
+/// Encode one byte string as an RLP item. Single allocation.
+#[must_use]
+#[inline]
+pub fn encode_bytes(bytes: &[u8]) -> Box<[u8]> {
+    let mut out = Vec::with_capacity(bytes_encoded_len(bytes));
+    write_bytes(&mut out, bytes);
     out.into_boxed_slice()
 }
 
@@ -501,12 +517,6 @@ mod tests {
 
     use super::*;
 
-    fn encode_bytes(b: &[u8]) -> Box<[u8]> {
-        let mut out = Vec::with_capacity(bytes_encoded_len(b));
-        write_bytes(&mut out, b);
-        out.into_boxed_slice()
-    }
-
     // ---------- single-item byte-string encoding ----------
 
     #[test]
@@ -519,6 +529,13 @@ mod tests {
         use sha3::Digest as _;
         use sha3::Keccak256;
         assert_eq!(&EMPTY_TRIE_ROOT[..], Keccak256::digest(NULL_RLP).as_slice());
+    }
+
+    #[test]
+    fn empty_code_hash_matches() {
+        use sha3::Digest as _;
+        use sha3::Keccak256;
+        assert_eq!(&EMPTY_CODE_HASH[..], Keccak256::digest([]).as_slice());
     }
 
     #[test]

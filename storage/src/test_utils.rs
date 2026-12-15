@@ -249,3 +249,49 @@ impl TestRecorder {
             .map(|(_, _, _, v)| v)
     }
 }
+
+/// RLP-encodes an Ethereum account, `[nonce, balance, storageRoot, codeHash]`.
+///
+/// Ethereum hashing recomputes `storageRoot` from the account's storage, so
+/// tests may pass a placeholder.
+#[must_use]
+pub fn encode_account(
+    nonce: u64,
+    balance: u64,
+    storage_root: &[u8; 32],
+    code_hash: &[u8; 32],
+) -> Box<[u8]> {
+    // RLP encodes integers big-endian without leading zeros, so zero is empty.
+    fn minimal(bytes: &[u8]) -> &[u8] {
+        let start = bytes.iter().position(|&b| b != 0).unwrap_or(bytes.len());
+        bytes.get(start..).unwrap_or_default()
+    }
+    let (nonce, balance) = (nonce.to_be_bytes(), balance.to_be_bytes());
+    crate::encode_list(&[
+        crate::RlpItem::Bytes(minimal(&nonce)),
+        crate::RlpItem::Bytes(minimal(&balance)),
+        crate::RlpItem::Bytes(storage_root),
+        crate::RlpItem::Bytes(code_hash),
+    ])
+}
+
+#[test]
+fn account_encoding_matches_rlp_stream() {
+    let root = [0xaa; 32];
+    let code = [0xbb; 32];
+    let boundaries = [0, 1, 127, 128, 256, u64::MAX];
+    for nonce in boundaries {
+        for balance in boundaries {
+            let mut reference = rlp::RlpStream::new_list(4);
+            reference
+                .append(&nonce)
+                .append(&balance)
+                .append(&root.as_slice())
+                .append(&code.as_slice());
+            assert_eq!(
+                encode_account(nonce, balance, &root, &code).as_ref(),
+                reference.out().as_ref()
+            );
+        }
+    }
+}

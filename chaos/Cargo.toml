@@ -1,0 +1,27 @@
+[package]
+name = "firewood-chaos"
+version = "0.0.0"
+edition.workspace = true
+license-file.workspace = true
+homepage.workspace = true
+repository.workspace = true
+readme.workspace = true
+rust-version.workspace = true
+description = "Crash-recovery workload for running Firewood under Chaos Mesh."
+publish = false
+
+[[bin]]
+name = "chaos-workload"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+firewood.workspace = true
+firewood-storage = { workspace = true, features = ["test_utils"] }
+hex.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

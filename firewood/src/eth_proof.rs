@@ -14,6 +14,7 @@
 //! themselves. This matches go-ethereum's behavior and keeps a single
 //! error type on the public API.
 
+use firewood_storage::EMPTY_CODE_HASH;
 use firewood_storage::EthHash;
 use firewood_storage::HashMode;
 use firewood_storage::PackedPathRef;
@@ -37,13 +38,6 @@ use crate::proofs::types::ProofNode;
 /// (account 64 nibbles + slot 64 nibbles).
 const STORAGE_LEAF_DEPTH_NIBBLES: usize = ACCOUNT_DEPTH_NIBBLES + 64;
 
-/// `keccak256("")` — the `codeHash` value for accounts with no contract code.
-const KECCAK_EMPTY: [u8; 32] = [
-    // "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470"
-    0xc5, 0xd2, 0x46, 0x01, 0x86, 0xf7, 0x23, 0x3c, 0x92, 0x7e, 0x7d, 0xb2, 0xdc, 0xc7, 0x03, 0xc0,
-    0xe5, 0x00, 0xb6, 0x53, 0xca, 0x82, 0x27, 0x3b, 0x7b, 0xfa, 0xd8, 0x04, 0x5d, 0x85, 0xa4, 0x70,
-];
-
 /// Extract a non-empty Ethereum account code hash from an RLP-encoded account value.
 ///
 /// Returns `Ok(None)` for accounts with the empty-code hash.
@@ -61,7 +55,7 @@ pub fn account_code_hash(value: &[u8]) -> Result<Option<HashKey>, ProofError> {
         .map_err(|source| ProofError::InvalidAccountValueFormat { source })?;
     let code_hash = TrieHash::try_from(code_hash_slice)
         .map_err(|err| ProofError::InvalidAccountCodeHashLength { len: err.0 })?;
-    if code_hash == TrieHash::from(KECCAK_EMPTY) {
+    if code_hash == TrieHash::from(EMPTY_CODE_HASH) {
         return Ok(None);
     }
 
@@ -97,7 +91,7 @@ impl Default for EthProof {
         Self {
             nonce: 0,
             balance: [0u8; 32],
-            code_hash: KECCAK_EMPTY,
+            code_hash: EMPTY_CODE_HASH,
             storage_hash: EthHash::default_root_hash()
                 .as_deref()
                 .copied()
@@ -457,7 +451,7 @@ mod tests {
     }
 
     fn account_rlp(nonce: u64, balance_be: &[u8]) -> Box<[u8]> {
-        account_rlp_with_code_hash(nonce, balance_be, &KECCAK_EMPTY)
+        account_rlp_with_code_hash(nonce, balance_be, &EMPTY_CODE_HASH)
     }
 
     fn account_rlp_with_code_hash(nonce: u64, balance_be: &[u8], code_hash: &[u8]) -> Box<[u8]> {
@@ -489,13 +483,6 @@ mod tests {
             matches!(err, Error::FeatureNotSupported(_)),
             "expected FeatureNotSupported, got {err:?}"
         );
-    }
-
-    /// `KECCAK_EMPTY` is a hardcoded literal; confirm it really is
-    /// `keccak256("")`, the empty-code hash an eth verifier expects.
-    #[test]
-    fn keccak_empty_matches_keccak_of_empty_input() {
-        assert_eq!(keccak(b""), KECCAK_EMPTY);
     }
 
     #[test]
@@ -535,7 +522,7 @@ mod tests {
         let proof = eth_get_proof(merkle.nodestore(), &key, &[]).unwrap();
         assert_eq!(proof.nonce, 0);
         assert_eq!(proof.balance, [0u8; 32]);
-        assert_eq!(proof.code_hash, KECCAK_EMPTY);
+        assert_eq!(proof.code_hash, EMPTY_CODE_HASH);
         assert_eq!(proof.storage_hash, keccak(NULL_RLP));
         assert!(proof.storage_proofs.is_empty());
         // Account proof bytes for an empty trie is just the root's exclusion
@@ -552,7 +539,7 @@ mod tests {
         assert_eq!(proof.nonce, 7);
         // balance is right-aligned in 32 bytes.
         assert_eq!(proof.balance[30..], balance);
-        assert_eq!(proof.code_hash, KECCAK_EMPTY);
+        assert_eq!(proof.code_hash, EMPTY_CODE_HASH);
         // Account with no storage entries → storage root is the empty trie
         // root after firewood's hashing fixup.
         assert_eq!(proof.storage_hash, keccak(NULL_RLP));
@@ -715,7 +702,7 @@ mod tests {
         let proof = eth_get_proof(merkle.nodestore(), &missing, &[]).unwrap();
         assert_eq!(proof.nonce, 0);
         assert_eq!(proof.balance, [0u8; 32]);
-        assert_eq!(proof.code_hash, KECCAK_EMPTY);
+        assert_eq!(proof.code_hash, EMPTY_CODE_HASH);
         assert_eq!(proof.storage_hash, keccak(NULL_RLP));
         assert!(
             !proof.account_proof.is_empty(),

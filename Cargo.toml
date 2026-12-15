@@ -1,6 +1,7 @@
 [workspace]
 members = [
   "benchmark",
+  "chaos",
   "ffi",
   "firewood-macros",
   "metrics",

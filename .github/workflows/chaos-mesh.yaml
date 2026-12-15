@@ -1,0 +1,100 @@
+name: chaos-mesh
+
+# Crash-recovery testing: run Firewood's random-operation workload on a kind
+# cluster while Chaos Mesh kills it, OOMs it, or injects I/O faults, and check
+# the recovered database after every restart. See chaos/README.md.
+#
+# The image is built once; each scenario then gets its own runner and cluster,
+# so one scenario's failure or timeout cannot affect another.
+on:
+  push:
+  schedule:
+    - cron: "0 8 * * *" # 08:00 UTC: 03:00 EST, 04:00 EDT
+  workflow_dispatch:
+    inputs:
+      scenarios:
+        description: Space-separated scenario names from chaos/k8s/scenarios. Empty runs every scenario.
+        default: ""
+      seed:
+        description: Workload seed. Empty picks a random seed per scenario.
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      scenarios: ${{ steps.scenarios.outputs.json }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Test cluster setup and scenario verdicts
+        run: |
+          ./chaos/test-setup.sh
+          ./chaos/test-verdict.sh
+      - name: Select scenarios
+        id: scenarios
+        env:
+          REQUESTED: ${{ inputs.scenarios }}
+        run: |
+          if [[ -n "$REQUESTED" ]]; then
+            read -ra names <<<"$REQUESTED"
+          else
+            mapfile -t names < <(./chaos/run.sh list)
+          fi
+          for name in "${names[@]}"; do
+            if [[ ! "$name" =~ ^[a-z0-9-]+$ || ! -f "chaos/k8s/scenarios/$name.yaml" ]]; then
+              echo "::error::no scenario named '$name' in chaos/k8s/scenarios"
+              exit 1
+            fi
+          done
+          echo "json=$(printf '%s\n' "${names[@]}" | jq -R . | jq -cs unique)" >>"$GITHUB_OUTPUT"
+      - name: Build the workload image
+        run: ./chaos/run.sh build --no-load
+      - name: Export the image
+        run: docker save firewood-chaos:dev -o firewood-chaos.tar
+      - uses: actions/upload-artifact@v7
+        with:
+          name: chaos-image
+          path: firewood-chaos.tar
+          retention-days: 1
+
+  scenario:
+    needs: image
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: ${{ fromJSON(needs.image.outputs.scenarios) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v8
+        with:
+          name: chaos-image
+      - name: Start kind and install Chaos Mesh
+        run: ./chaos/run.sh up
+      - name: Load the workload image
+        run: ./chaos/run.sh load firewood-chaos.tar
+      - name: Run ${{ matrix.scenario }}
+        env:
+          SCENARIO: ${{ matrix.scenario }}
+          SEED: ${{ inputs.seed }}
+        run: ./chaos/run.sh run "$SCENARIO"
+      - name: Collect runner and kind diagnostics
+        if: failure()
+        continue-on-error: true
+        timeout-minutes: 3
+        run: ./chaos/run.sh diagnostics
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: chaos-results-${{ matrix.scenario }}
+          path: chaos/results/
+          if-no-files-found: ignore

@@ -4,10 +4,13 @@
 use ethereum_types::H256;
 use firewood_storage::Committed;
 use firewood_storage::DeletedNodeTracking;
+use firewood_storage::EMPTY_CODE_HASH;
 use firewood_storage::EthHash;
 use firewood_storage::HashMode;
 use firewood_storage::MemStore;
 use firewood_storage::NodeStore;
+use firewood_storage::encode_account;
+use firewood_storage::encode_bytes;
 use hash_db::Hasher;
 use plain_hasher::PlainHasher;
 use sha3::Digest;
@@ -225,40 +228,9 @@ fn test_root_hash_random_deletions() {
     }
 }
 
-/// Keccak256 of empty bytes — the codeHash for accounts with no contract code.
-pub(super) fn empty_code_hash() -> [u8; 32] {
-    Keccak256::digest([]).into()
-}
-
 /// Keccak256 of RLP-encoded empty string (0x80) — the hash of an empty storage trie.
 fn empty_trie_root() -> [u8; 32] {
     Keccak256::digest(rlp::NULL_RLP).into()
-}
-
-/// RLP-encode an Ethereum account value: [nonce, balance, storageRoot, codeHash].
-pub(super) fn rlp_encode_account(
-    nonce: u64,
-    balance: u64,
-    storage_root: &[u8; 32],
-    code_hash: &[u8; 32],
-) -> Box<[u8]> {
-    use rlp::RlpStream;
-
-    let mut rlp = RlpStream::new_list(4);
-    rlp.append(&nonce);
-    rlp.append(&balance);
-    rlp.append(&storage_root.as_slice());
-    rlp.append(&code_hash.as_slice());
-    rlp.out().to_vec().into_boxed_slice()
-}
-
-/// RLP-encode a 32-byte storage slot value.
-pub(super) fn rlp_encode_storage(value: &[u8; 32]) -> Vec<u8> {
-    use rlp::RlpStream;
-
-    let mut rlp = RlpStream::new();
-    rlp.append(&value.as_slice());
-    rlp.out().to_vec()
 }
 
 /// Build a storage-slot key: `account_key` plus a 32-byte suffix of
@@ -298,7 +270,7 @@ struct AccountTrie {
 
 /// Build a committed trie: an account at `[0x10; 32]` with one storage slot per
 /// entry in `storage_child_nibbles` (each at `account_key ++ [nibble << 4, 0…]`,
-/// value `rlp_encode_storage([0x42 + i; 32])`), plus a trailing account at
+/// value `encode_bytes([0x42 + i; 32])`), plus a trailing account at
 /// `[0xFF; 32]` so the proof has a right tail. The account values carry a
 /// placeholder storageRoot; live hashing recomputes the real one.
 ///
@@ -314,12 +286,12 @@ fn build_account_trie(storage_child_nibbles: &[u8]) -> AccountTrie {
         .collect();
     let following_key: Box<[u8]> = [0xFFu8; 32].into();
 
-    let account_value = rlp_encode_account(1, 100, &dummy_storage_root, &empty_code_hash());
+    let account_value = encode_account(1, 100, &dummy_storage_root, &EMPTY_CODE_HASH);
     let storage_values: Vec<Box<[u8]>> = (0u8..)
         .take(storage_keys.len())
-        .map(|i| rlp_encode_storage(&[0x42u8.saturating_add(i); 32]).into())
+        .map(|i| encode_bytes(&[0x42u8.saturating_add(i); 32]))
         .collect();
-    let following_value = rlp_encode_account(2, 200, &dummy_storage_root, &empty_code_hash());
+    let following_value = encode_account(2, 200, &dummy_storage_root, &EMPTY_CODE_HASH);
 
     let mut items: Vec<(&[u8], &[u8])> = vec![(account_key.as_ref(), account_value.as_ref())];
     for (k, v) in storage_keys.iter().zip(storage_values.iter()) {
@@ -414,10 +386,10 @@ fn test_autocompute_hash(fields: &[u64]) {
 fn test_persisted_storage_root_one_storage_entry() {
     let account_addr = [0u8; 20];
     let dummy_storage_root = [0u8; 32];
-    let account_value = rlp_encode_account(0, 44, &dummy_storage_root, &empty_code_hash());
+    let account_value = encode_account(0, 44, &dummy_storage_root, &EMPTY_CODE_HASH);
 
     let storage_key = [1u8; 32];
-    let storage_value = rlp_encode_storage(&[2u8; 32]);
+    let storage_value = encode_bytes(&[2u8; 32]);
 
     let storage_root = commit_and_read_storage_root(
         &account_addr,
@@ -430,7 +402,7 @@ fn test_persisted_storage_root_one_storage_entry() {
     // just (storage_key, storage_value). Building it the same way the
     // ethhash hasher would lets us assert against a concrete hash rather
     // than just "not empty".
-    let expected = init_merkle([(storage_key.as_slice(), storage_value.as_slice())])
+    let expected = init_merkle([(storage_key.as_slice(), &*storage_value)])
         .nodestore()
         .root_hash()
         .expect("standalone storage trie should have a root");
@@ -456,7 +428,7 @@ fn test_persisted_storage_root_one_storage_entry() {
 fn test_short_storage_keys_hash_like_ethereum(storage_entries: &[(&[u8], &[u8])]) {
     let account_addr = [0u8; 20];
     let dummy_storage_root = [0u8; 32];
-    let account_value = rlp_encode_account(0, 44, &dummy_storage_root, &empty_code_hash());
+    let account_value = encode_account(0, 44, &dummy_storage_root, &EMPTY_CODE_HASH);
 
     let storage_root = commit_and_read_storage_root(
         &account_addr,
@@ -484,8 +456,7 @@ fn test_short_storage_keys_hash_like_ethereum(storage_entries: &[(&[u8], &[u8])]
         .root_hash()
         .expect("the trie holds an account");
 
-    let account_with_storage_root =
-        rlp_encode_account(0, 44, &expected_storage_root, &empty_code_hash());
+    let account_with_storage_root = encode_account(0, 44, &expected_storage_root, &EMPTY_CODE_HASH);
     let eth_root: TrieHash = KeccakHasher::trie_root([(
         account_key_hash.as_slice(),
         account_with_storage_root.as_ref(),
@@ -569,12 +540,12 @@ fn test_account_with_storage_under_a_branch_hashes_like_ethereum(other_last_byte
 fn test_persisted_storage_root_two_storage_entries() {
     let account_addr = [0u8; 20];
     let dummy_storage_root = [0u8; 32];
-    let account_value = rlp_encode_account(0, 44, &dummy_storage_root, &empty_code_hash());
+    let account_value = encode_account(0, 44, &dummy_storage_root, &EMPTY_CODE_HASH);
 
     let storage_key_a = [1u8; 32];
     let storage_key_b = [2u8; 32];
-    let storage_value_a = rlp_encode_storage(&[0xAAu8; 32]);
-    let storage_value_b = rlp_encode_storage(&[0xBBu8; 32]);
+    let storage_value_a = encode_bytes(&[0xAAu8; 32]);
+    let storage_value_b = encode_bytes(&[0xBBu8; 32]);
 
     let storage_root = commit_and_read_storage_root(
         &account_addr,
@@ -587,8 +558,8 @@ fn test_persisted_storage_root_two_storage_entries() {
     );
 
     let expected = init_merkle([
-        (storage_key_a.as_slice(), storage_value_a.as_slice()),
-        (storage_key_b.as_slice(), storage_value_b.as_slice()),
+        (storage_key_a.as_slice(), &*storage_value_a),
+        (storage_key_b.as_slice(), &*storage_value_b),
     ])
     .nodestore()
     .root_hash()
@@ -622,11 +593,11 @@ fn test_range_proof_accounts_have_computed_storage_root() {
         .enumerate()
         .map(|(i, addr)| {
             let key = Box::from(Keccak256::digest(addr).as_slice());
-            let value = rlp_encode_account(
+            let value = encode_account(
                 i as u64,
                 (i as u64 + 1) * 100,
                 &dummy_storage_root,
-                &empty_code_hash(),
+                &EMPTY_CODE_HASH,
             );
             (key, value)
         })
@@ -640,7 +611,7 @@ fn test_range_proof_accounts_have_computed_storage_root() {
     // account in trie order, so a range proof bounded by right_key
     // naturally excludes it.
     let storage_key: Box<[u8]> = [right_key.as_ref(), &[0xAAu8; 32]].concat().into();
-    let storage_value: Box<[u8]> = rlp_encode_storage(&[0x42u8; 32]).into();
+    let storage_value = encode_bytes(&[0x42u8; 32]);
 
     let items: BoxedAccounts = accounts
         .iter()
@@ -784,11 +755,11 @@ fn test_range_proof_fixes_legacy_zeroed_storage_root() {
         .enumerate()
         .map(|(i, addr)| {
             let key = Box::from(Keccak256::digest(addr).as_slice());
-            let value = rlp_encode_account(
+            let value = encode_account(
                 i as u64,
                 (i as u64 + 1) * 100,
                 &dummy_storage_root,
-                &empty_code_hash(),
+                &EMPTY_CODE_HASH,
             );
             (key, value)
         })
@@ -799,7 +770,7 @@ fn test_range_proof_fixes_legacy_zeroed_storage_root() {
 
     // One storage entry under the right account.
     let storage_key: Box<[u8]> = [right_key.as_ref(), &[0xAAu8; 32]].concat().into();
-    let storage_value: Box<[u8]> = rlp_encode_storage(&[0x42u8; 32]).into();
+    let storage_value = encode_bytes(&[0x42u8; 32]);
 
     let items: BoxedAccounts = accounts
         .iter()
@@ -1131,10 +1102,10 @@ fn test_out_of_range_terminal_account_with_storage(storage_child_nibbles: &[u8])
         .iter()
         .map(|&nibble| account_storage_key(account_key.as_ref(), nibble << 4))
         .collect();
-    let storage_value = rlp_encode_storage(&[0x42; 32]);
-    let leading_value = rlp_encode_account(1, 100, &dummy_storage_root, &empty_code_hash());
-    let account_value = rlp_encode_account(2, 200, &dummy_storage_root, &empty_code_hash());
-    let following_value = rlp_encode_account(3, 300, &dummy_storage_root, &empty_code_hash());
+    let storage_value = encode_bytes(&[0x42; 32]);
+    let leading_value = encode_account(1, 100, &dummy_storage_root, &EMPTY_CODE_HASH);
+    let account_value = encode_account(2, 200, &dummy_storage_root, &EMPTY_CODE_HASH);
+    let following_value = encode_account(3, 300, &dummy_storage_root, &EMPTY_CODE_HASH);
 
     let mut items: Vec<(&[u8], &[u8])> = vec![
         (leading_key.as_ref(), leading_value.as_ref()),
