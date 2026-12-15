@@ -11,9 +11,9 @@ rust_library(
     srcs = glob(["src/**/*.rs"]),
     crate_features = ["logger"],
     crate_root = "src/lib.rs",
-    version = CRATE_VERSIONS["metrics"],
+    version = CRATE_VERSIONS["firewood-metrics"],
     edition = "2024",
     # Metrics is an implementation dependency of Firewood and storage.
     visibility = ["//:__subpackages__"],
-    deps = CRATE_DEPS["metrics"]["deps"],
+    deps = CRATE_DEPS["firewood-metrics"]["deps"],
 )

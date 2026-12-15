@@ -1,2 +1,1 @@
-# crate_universe reads the FFI's copy of Cargo.lock through this label.
 exports_files(["Cargo.bazel.lock"])

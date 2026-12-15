@@ -34,9 +34,6 @@ if [[ ${#triples[@]} -eq 0 ]]; then
     exit 1
 fi
 
-# Cargo package IDs encode filesystem paths as URLs.
-root_uri=$(jq -rn --arg path "$PWD/" '$path | split("/") | map(@uri) | join("/")')
-
 begin='# BEGIN GENERATED FFI CRATES'
 end='# END GENERATED FFI CRATES'
 
@@ -47,29 +44,26 @@ trap 'rm -rf "$tmp"' EXIT
 # rust-toolchain.toml. --locked keeps Cargo from rewriting Cargo.lock.
 export RUSTUP_TOOLCHAIN=
 
-# Each output line is "<firewood package dir> <attribute> <package>@<version> <features>".
-# Firewood packages are identified by directory because BUILD files live there.
+# Unit graphs identify workspace packages by ID, not by manifest name.
+cargo metadata --locked --no-deps --format-version 1 | jq 'INDEX(.packages[]; .id)' >"$tmp/workspace.json"
+
+# Each line is "<workspace package> <attribute> <dependency>@<version> <features>".
 for triple in "${triples[@]}"; do
     cargo --locked -Z unstable-options build \
         -p firewood-ffi --features logger --target "$triple" --unit-graph >"$tmp/$triple.json"
-    jq -r --arg root "$root_uri" '
+    jq -r --slurpfile workspace "$tmp/workspace.json" '
         .units as $units
+        | $units[] | select(.mode == "build" and (.pkg_id | startswith("path+")))
+        | ($workspace[0][.pkg_id].name // error("unknown workspace package: \(.pkg_id)")) as $name
         # Bazel uses the checked-in firewood.h instead of running ffi/build.rs.
-        | [range($units | length) | select($units[.].target.kind == ["custom-build"]
-            and ($units[.].pkg_id | test("#firewood-ffi@")))] as $skip
-        | def third_party: .pkg_id | startswith("path+") | not;
-          def package: .pkg_id | split("#")[1];
-          def dir: .pkg_id | ltrimstr("path+file://") | split("#")[0] | ltrimstr($root);
-        range($units | length) | select(. as $i | $skip | index($i) | not) | $units[.]
-        | select((third_party | not) and .mode == "build")
-        | . as $unit
+        | select($name != "firewood-ffi" or .target.kind != ["custom-build"])
         | (if .target.kind == ["custom-build"] then "build_deps" else null end) as $build
         | .dependencies[] | $units[.index]
-        | select(third_party and .mode == "build")
+        | select(.mode == "build" and (.pkg_id | startswith("path+") | not))
         | (if $build then $build
            elif .target.kind == ["proc-macro"] then "proc_macro_deps"
            else "deps" end) as $attr
-        | "\($unit | dir) \($attr) \(package) \(.features | join(","))"
+        | "\($name) \($attr) \(.pkg_id | split("#")[1]) \(.features | join(","))"
     ' "$tmp/$triple.json" | sort -u >"$tmp/$triple.txt"
 done
 
@@ -114,17 +108,17 @@ fi
     echo '"""'
     echo
     echo 'CRATE_VERSIONS = {'
-    jq -r --arg root "$root_uri" '.units[] | select(.pkg_id | startswith("path+file://"))
-        | .pkg_id | ltrimstr("path+file://") | ltrimstr($root) | split("#")
-        | "    \"\(.[0])\": \"\(.[1] | split("@") | last)\","' "$tmp/${triples[0]}.json" | sort -u
+    jq -r --slurpfile workspace "$tmp/workspace.json" '.units[] | select(.pkg_id | startswith("path+file://"))
+        | ($workspace[0][.pkg_id] // error("unknown workspace package: \(.pkg_id)"))
+        | "    \(.name | @json): \(.version | @json),"' "$tmp/${triples[0]}.json" | sort -u
     echo '}'
     echo
     echo 'CRATE_DEPS = {'
-    awk '{ print $1 }' "$deps" | sort -u | while read -r dir; do
-        echo "    \"$dir\": {"
-        awk -v d="$dir" '$1 == d { print $2 }' "$deps" | sort -u | while read -r attr; do
+    awk '{ print $1 }' "$deps" | sort -u | while read -r name; do
+        echo "    \"$name\": {"
+        awk -v n="$name" '$1 == n { print $2 }' "$deps" | sort -u | while read -r attr; do
             echo "        \"$attr\": ["
-            awk -v d="$dir" -v a="$attr" '$1 == d && $2 == a { sub(/@.*/, "", $3); print "            \"@firewood_crates//:" $3 "\"," }' "$deps"
+            awk -v n="$name" -v a="$attr" '$1 == n && $2 == a { sub(/@.*/, "", $3); print "            \"@firewood_crates//:" $3 "\"," }' "$deps"
             echo "        ],"
         done
         echo "    },"

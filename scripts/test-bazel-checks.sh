@@ -5,18 +5,18 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-mkdir "$tmp/src with space"
+checkout="$tmp/src + %23 #"
+mkdir "$checkout"
 git ls-files -co --exclude-standard -z | while IFS= read -r -d '' file; do
     if [[ -e "$file" || -L "$file" ]]; then printf '%s\0' "$file"; fi
-done | tar -cf - --null -T - | tar -xf - -C "$tmp/src with space"
-cd "$tmp/src with space"
+done | tar -cf - --null -T - | tar -xf - -C "$checkout"
+cd "$checkout"
 git init -q
 git add -A
 
-# Cargo package IDs URL-encode paths; generation must not depend on the checkout path.
-cp ffi_crate_deps.bzl "$tmp/deps"
+# The generated metadata must not depend on how Cargo encodes the checkout path.
 ./scripts/update-bazel-ffi-crates.sh >"$tmp/output" 2>&1 || { cat "$tmp/output" >&2; exit 1; }
-diff -u "$tmp/deps" ffi_crate_deps.bzl
+git diff --exit-code -- MODULE.bazel ffi_crate_deps.bzl Cargo.bazel.lock
 
 # Stale content must fail even when the file was already modified, and checking
 # must not replace the contributor's edits.

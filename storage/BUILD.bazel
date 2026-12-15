@@ -13,8 +13,8 @@ cargo_build_script(
     name = "storage_build_script",
     srcs = ["build.rs"],
     edition = "2024",
-    version = CRATE_VERSIONS["storage"],
-    deps = CRATE_DEPS["storage"]["build_deps"],
+    version = CRATE_VERSIONS["firewood-storage"],
+    deps = CRATE_DEPS["firewood-storage"]["build_deps"],
 )
 
 rust_library(
@@ -30,12 +30,12 @@ rust_library(
     crate_root = "src/lib.rs",
     edition = "2024",
     # Procedural macros compile in a separate phase.
-    proc_macro_deps = CRATE_DEPS["storage"]["proc_macro_deps"],
-    version = CRATE_VERSIONS["storage"],
+    proc_macro_deps = CRATE_DEPS["firewood-storage"]["proc_macro_deps"],
+    version = CRATE_VERSIONS["firewood-storage"],
     visibility = ["//:__subpackages__"],
     # The build script supplies configuration and native-link metadata.
     deps = [
         ":storage_build_script",
         "//metrics:firewood-metrics",
-    ] + CRATE_DEPS["storage"]["deps"],
+    ] + CRATE_DEPS["firewood-storage"]["deps"],
 )

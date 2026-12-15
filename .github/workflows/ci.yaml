@@ -204,12 +204,11 @@ jobs:
       - name: Check `go generate` for changes
         run: ./scripts/run-just.sh ci-check-go-generate
 
-  # Build and test ffi with bazel on the same platforms as the `ffi` job.
   ffi-bazel:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-26]
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-26]
     steps:
       # The pinned nightly provides Cargo's unstable --unit-graph, which the
       # metadata and equivalence checks read. Nothing is compiled with Cargo.

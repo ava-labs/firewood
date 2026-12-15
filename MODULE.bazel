@@ -36,7 +36,6 @@ crate.from_specs(
     name = "firewood_crates",
     # For lockfile ownership, see ffi/bazel.md, "Design Decisions".
     cargo_lockfile = "//:Cargo.bazel.lock",
-    # Keep in sync with the triples in scripts/update-bazel-ffi-crates.sh.
     supported_platform_triples = [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",

@@ -2,13 +2,6 @@
 
 # Compare selected settings for the FFI's Rust crates between Bazel and Cargo.
 # See ffi/bazel.md, "Equivalence with the Cargo Build".
-#
-# Neither build compiles anything here: Cargo prints its build plan with
-# --unit-graph and Bazel prints its compile commands with aquery. For every
-# crate in the FFI's dependency graph, the check compares features and edition,
-# and for crates compiled into the library also the settings that change
-# generated code. Settings that do not (debug info, incremental compilation,
-# linker arguments) are ignored.
 
 set -euo pipefail
 

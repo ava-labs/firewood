@@ -27,8 +27,8 @@ module. It contains static libraries that
 released Firewood commits. A consumer that needs an unreleased commit, or a
 platform without a published library, must build Firewood from source.
 
-The Bazel build supports x86-64 and Arm64 GNU/Linux and Arm64 macOS. Intel
-macOS is not covered by the Bazel CI tests.
+The Bazel build supports x86-64 and Arm64 GNU/Linux and Arm64 macOS. CI builds
+and tests the FFI natively on each.
 
 The Bazel build lets a Bazel consumer such as AvalancheGo compile the Rust
 library and the Go bindings in one build. The consumer keeps the same Go import
@@ -254,7 +254,7 @@ Two checks compare selected compile settings and exercise the resulting FFI.
   | Race detector | `-race` | `race = "on"` |
   | Full cgo pointer checks | `GOEXPERIMENT=cgocheck2` | `experiments` on the Go SDK in `MODULE.bazel` |
   | Test files | all of `ffi/*_test.go` | all of `ffi/*_test.go` |
-  | Platforms | Linux, macOS | Linux, macOS |
+  | Platforms | x86-64 Linux, Arm64 macOS | All supported Bazel platforms |
   | Rust optimization | debug profile | `fastbuild` (no optimization, debug assertions on) |
 
   Both builds skip the replay tests, because neither enables the
@@ -284,8 +284,8 @@ cover:
   ([`flake.nix`](flake.nix)) use the `maxperf` Cargo profile: `panic = "abort"`,
   fat LTO, and one codegen unit. Bazel has no matching configuration. With
   `-c opt`, Bazel optimizes but keeps unwinding panics and does not use LTO.
-  [`src/lib.rs`](src/lib.rs) converts panics to errors only when panics unwind,
-  so a panic that stops a published build returns an error in a Bazel build.
+  A panic that [`src/lib.rs`](src/lib.rs) catches at the FFI boundary returns
+  an error when unwinding is enabled; with `panic = "abort"`, it stops the process.
 - **Compatibility suites.** The Cargo CI also runs the `ffi/tests`
   compatibility and differential fuzz tests. Bazel does not: these tests import
   AvalancheGo and libevm, which Firewood's Bazel module does not supply. They
