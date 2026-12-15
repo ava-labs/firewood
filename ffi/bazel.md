@@ -121,7 +121,7 @@ and `MODULE.bazel.lock` if they change.
 just ci-check-bazel-metadata           # generated Bazel metadata is current
 just ci-check-bazel-toolchain          # Bazel's Rust pin matches the workspace MSRV and edition
 just ci-check-bazel-cargo-equivalence  # compare crate compile settings
-just ci-test-bazel-checks              # test metadata and cache validation failures
+just ci-test-bazel-checks              # test consumer flags, metadata, and cache validation
 just ci-test-ffi-bazel                 # build //ffi:ffi and run //ffi:ffi_test
 ```
 

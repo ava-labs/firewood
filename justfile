@@ -71,7 +71,7 @@ update-bazel-metadata:
 ci-check-bazel-metadata:
     ./scripts/check-bazel-metadata.sh
 
-# Exercise Bazel metadata and cache validation failure paths.
+# Exercise Bazel FFI configuration, metadata, and cache validation.
 ci-test-bazel-checks:
     ./scripts/test-bazel-checks.sh
 

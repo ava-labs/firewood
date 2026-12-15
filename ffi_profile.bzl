@@ -3,7 +3,7 @@
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
 
 _MODE = "//command_line_option:compilation_mode"
-_FLAGS = "@rules_rust//rust/settings:extra_rustc_flags"
+_FLAGS = "@rules_rust//rust/settings:extra_rustc_flag"
 _LTO = "@rules_rust//rust/settings:lto"
 _UNITS = "@rules_rust//rust/settings:codegen_units"
 
@@ -11,6 +11,7 @@ def _profile_impl(settings, _attr):
     if str(settings[_MODE]) != "opt":
         return {}
     return {
+        # rules_rust appends extra_rustc_flag after extra_rustc_flags.
         _FLAGS: settings[_FLAGS] + ["-Cpanic=abort"],
         _LTO: "fat",
         _UNITS: 1,

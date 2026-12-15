@@ -1,10 +1,29 @@
 #!/usr/bin/env bash
 
-# Check path independence and failure paths in Bazel metadata and cache validation.
+# Check FFI configuration, metadata regeneration, and cache validation.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+
+# Consumer flags must not override the FFI's production panic strategy.
+./scripts/run-bazel.sh aquery -c opt \
+    --@rules_rust//rust/settings:extra_rustc_flags=-Cpanic=unwind \
+    --@rules_rust//rust/settings:extra_rustc_flag=-Cpanic=unwind \
+    --@rules_rust//rust/settings:extra_rustc_flag=-Cforce-frame-pointers=yes \
+    'mnemonic("Rustc", deps(//ffi:firewood_ffi))' --output=jsonproto >"$tmp/actions.json"
+jq -e '
+    (.configuration | map({key: (.id | tostring), value: (.isTool // false)}) | from_entries) as $tool
+    | [.actions[] | select(($tool[.configurationId | tostring] | not)
+        and (.arguments | index("--crate-type=bin") | not))] as $actions
+    | ($actions | length > 0) and
+      ([$actions[] | [.arguments[] | select(startswith("-Cpanic="))] as $panic
+        | select(($panic | last) != "-Cpanic=abort"
+            or (.arguments | index("-Cforce-frame-pointers=yes") | not))] | length == 0)
+' "$tmp/actions.json" >/dev/null || {
+    echo 'error: consumer flags override the FFI panic strategy or are lost' >&2
+    exit 1
+}
 checkout="$tmp/src + %23 #"
 mkdir "$checkout"
 git ls-files -co --exclude-standard -z | while IFS= read -r -d '' file; do
