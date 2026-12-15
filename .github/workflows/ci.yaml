@@ -216,7 +216,7 @@ jobs:
         with:
           toolchain: pinned
           cache: "false"
-      - uses: bazel-contrib/setup-bazel@0.15.0
+      - uses: bazel-contrib/setup-bazel@0.19.2
       - name: Check Bazel metadata
         run: ./scripts/run-just.sh ci-check-bazel-metadata
       - name: Check Cargo and Bazel Rust toolchains
