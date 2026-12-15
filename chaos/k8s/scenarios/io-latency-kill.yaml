@@ -1,0 +1,45 @@
+# Slow a quarter of the database I/O by 2ms for 15s of every 20s, and SIGKILL
+# the container every 45s. The periods differ so most kills land while
+# persistence is slowed, widening the window in which a kill lands mid-write.
+apiVersion: chaos-mesh.org/v1alpha1
+kind: Schedule
+metadata:
+  name: io-latency
+  namespace: firewood-chaos
+spec:
+  schedule: '@every 20s'
+  concurrencyPolicy: Allow
+  historyLimit: 3
+  type: IOChaos
+  ioChaos:
+    action: latency
+    mode: one
+    containerNames: [workload]
+    volumePath: /data
+    path: /data/db/**
+    delay: 2ms
+    percent: 25
+    duration: 15s
+    selector:
+      namespaces: [firewood-chaos]
+      labelSelectors:
+        app: firewood-workload
+---
+apiVersion: chaos-mesh.org/v1alpha1
+kind: Schedule
+metadata:
+  name: container-kill
+  namespace: firewood-chaos
+spec:
+  schedule: '@every 45s'
+  concurrencyPolicy: Allow
+  historyLimit: 3
+  type: PodChaos
+  podChaos:
+    action: container-kill
+    mode: one
+    containerNames: [workload]
+    selector:
+      namespaces: [firewood-chaos]
+      labelSelectors:
+        app: firewood-workload

@@ -1,12 +1,13 @@
 name: chaos-mesh
 
 # Crash-recovery testing: run Firewood's random-operation workload on a kind
-# cluster while Chaos Mesh kills it, and check
+# cluster while Chaos Mesh kills it, OOMs it, or injects I/O faults, and check
 # the recovered database after every restart. See chaos/README.md.
 #
 # The image is built once; each scenario then gets its own runner and cluster,
 # so one scenario's failure or timeout cannot affect another.
 on:
+  push:
   schedule:
     - cron: "0 8 * * *" # 08:00 UTC: 03:00 EST, 04:00 EDT
   workflow_dispatch:

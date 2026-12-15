@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 # shellcheck source=chaos/run.sh
 source ./run.sh
+unset GITHUB_STEP_SUMMARY
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 
@@ -49,4 +50,27 @@ check FAIL container-kill 3
 check FAIL container-kill 101
 check FAIL container-kill 137 "VIOLATION: corrupt"
 check FAIL container-kill 2 "EIO read"
+check FAIL io-latency-kill 137
+injection IOChaos latency 15 Failed >>"$evidence"
+check FAIL io-latency-kill 137
+injection IOChaos latency 05 >>"$evidence"
+check FAIL io-latency-kill 137
+injection IOChaos latency 15 >>"$evidence"
+check PASS io-latency-kill 137
+termination 137 Error 17 >"$evidence"
+injection PodChaos container-kill 20 >>"$evidence"
+injection IOChaos latency 15 >>"$evidence"
+check FAIL io-latency-kill 137
+
+injection StressChaos StressChaos 15 >"$evidence"
+termination 137 Error >>"$evidence"
+check FAIL oom 137
+termination 137 OOMKilled >>"$evidence"
+check PASS oom 137
+
+injection IOChaos fault 15 >"$evidence"
+termination 2 Error >>"$evidence"
+check FAIL io-fault 2
+check PASS io-fault 2 "EIO write"
+check FAIL io-fault 3 "EIO read"
 echo "Scenario verdict tests passed"

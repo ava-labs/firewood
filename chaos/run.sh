@@ -65,6 +65,7 @@ Results:
 
   A scenario passes when the workload commits every batch, no recovery check
   fails, and a successful injection matches a container termination.
+  Only io-fault permits database EIO.
 
 Exit status:
   0 if every scenario passed; 1 if any failed or on a usage error.
@@ -198,14 +199,14 @@ inspect() {
 # Capture both halves of the evidence before another restart or history
 # pruning replaces them. The final snapshot also preserves failed injections.
 snapshot() {
-    kc -n "$NS" get pods,podchaos -o json |
+    kc -n "$NS" get pods,podchaos,stresschaos,iochaos -o json |
         jq -c '.items[] | {kind, uid: .metadata.uid, action: .spec.action,
                            duration: .spec.duration, status}' >>"$out/evidence.jsonl"
 }
 
 cluster_state() {
     {
-        kc -n "$NS" get all,pvc,schedules.chaos-mesh.org,podchaos -o wide
+        kc -n "$NS" get all,pvc,schedules.chaos-mesh.org,podchaos,stresschaos,iochaos -o wide
         kc -n "$NS" describe pods
         kc -n "$NS" get events --sort-by=.lastTimestamp
     } >"$out/kubernetes.txt" 2>&1

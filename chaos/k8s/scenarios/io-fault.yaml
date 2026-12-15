@@ -1,0 +1,28 @@
+# Fail 1% of reads, writes, flushes, and fsyncs on the database files with EIO
+# for 10s of every 20s. Firewood should report an error and the workload exit;
+# the next start must recover a consistent revision. The fault does not follow
+# the workload into a restarted container, so each period injects it anew.
+apiVersion: chaos-mesh.org/v1alpha1
+kind: Schedule
+metadata:
+  name: io-fault
+  namespace: firewood-chaos
+spec:
+  schedule: '@every 20s'
+  concurrencyPolicy: Allow
+  historyLimit: 3
+  type: IOChaos
+  ioChaos:
+    action: fault
+    mode: one
+    containerNames: [workload]
+    volumePath: /data
+    path: /data/db/**
+    methods: [read, write, fsync, flush]
+    errno: 5
+    percent: 1
+    duration: 10s
+    selector:
+      namespaces: [firewood-chaos]
+      labelSelectors:
+        app: firewood-workload

@@ -2,8 +2,9 @@
 
 This directory tests whether Firewood recovers a correct database after its
 process dies unexpectedly. A workload commits random batches to Firewood in a
-single pod of a [kind] cluster while [Chaos Mesh] kills the container.
-After each restart the workload checks the recovered database.
+single pod of a [kind] cluster while [Chaos Mesh] kills it, runs it out of
+memory, or injects I/O faults. Every time the workload restarts, it checks the
+database it recovered before continuing.
 
 The faults kill a process or fail a system call; the machine itself never goes
 down. That matches Firewood's guarantee: Firewood does not fsync, so it promises
@@ -92,38 +93,60 @@ The workload, `entrypoint.sh`, and `run.sh` share an exit-code contract:
 | Workload exit | Meaning | Result |
 | --- | --- | --- |
 | `0` | every batch committed and verified | `COMPLETE`; the pod then idles |
-| `2` | database `EIO` (fails this scenario) | container restarts and recovers |
+| `2` | database `EIO` (allowed only in `io-fault`) | container restarts and recovers |
 | `3` | failed check, commit-log error, or unexpected database error | `VIOLATION`; the pod then idles |
 | `137` | SIGKILL, including the OOM killer | container restarts and recovers |
 | anything else | for example a panic (`101`) | `VIOLATION`; the pod then idles |
 
+Two Firewood behaviors are expected and tolerated:
+
 - **Crashes leak space.** The checker reports space that a crash orphaned.
   Recovered data is still correct, so leaks pass check 1; each run reports the
   database's high watermark instead.
+- **An I/O error stops persistence.** After a failed write, every later
+  `propose` or `commit` returns an error, the workload exits with code `2`, and
+  the next start recovers.
 
 ## Scenarios
 
 | Scenario | Fault |
 | --- | --- |
 | `container-kill` | SIGKILL the container every 20s |
+| `oom` | fill the container's memory for 20s of every 30s, until the kernel kills the workload |
+| `io-fault` | `EIO` on 1% of database I/O for 10s of every 20s |
+| `io-latency-kill` | 2ms latency on 25% of database I/O, plus SIGKILL every 45s |
 
 A pass requires completion, a restart, and evidence of the requested fault.
 The driver samples pod terminations and Chaos Mesh child resources every
 five seconds into `evidence.jsonl`. `verdict.jq` matches successful injections
 to terminations before the last workload start. It allows five seconds for a
-container kill acknowledgement. Recorded violations and unexpected exits
-fail the run even if a later incarnation completes.
+container kill acknowledgement. The latency scenario also requires an active
+latency injection at the kill. The OOM scenario requires `OOMKilled` during
+memory stress. For `io-fault`, the workload must report a database `EIO`
+during an injection and exit with code 2. Recorded violations and unexpected exits fail the run even if a later
+incarnation completes.
 
 ### Adding a scenario
 
 Add a Chaos Mesh `Schedule` to `k8s/scenarios/` and a matching check in
-`verdict.jq` with cases in `test-verdict.sh`.
+`verdict.jq` with cases in `test-verdict.sh`. Use seconds for durations.
 `run.sh all` and CI pick up the scenario by name. Select the workload
 with `labelSelectors: {app: firewood-workload}` in namespace `firewood-chaos`, and check each of the following, since Chaos
 Mesh defaults can silently stop a scenario from injecting anything:
 
 - **Use `concurrencyPolicy: Allow`.** A PodChaos without a `duration` stays
   active forever, and under `Forbid` it blocks every later run of the schedule.
+- **Keep each fault's `duration` shorter than its schedule period**, so
+  instances do not overlap.
+- **Give each schedule in a scenario a different period.** Schedules with the
+  same period fire together, so a latency fault would only ever hit a container
+  that is being killed.
+- **Keep I/O faults small, and aim them at the database.** 20ms of latency on
+  half the database I/O stalls the workload completely. Set
+  `volumePath: /data` and `path: /data/db/**`, so faults never touch the
+  commit log the checks rely on.
+- **Shield a memory stressor** with `oomScoreAdj: -1000`, or the OOM killer may
+  kill the stressor instead of the workload.
 - **Fire often enough to matter.** A scenario fails unless its fault forces a
   restart, and a default run lasts only a few minutes.
 
@@ -156,7 +179,8 @@ restart; `starts` in the summary shows how many times.
 
 ## References
 
-- [Chaos Mesh documentation][chaos-mesh-docs]: `Schedule` and `PodChaos`
+- [Chaos Mesh documentation][chaos-mesh-docs]: `Schedule`, `PodChaos`,
+  `StressChaos`, and `IOChaos`
 - [kind documentation][kind]
 
 [kind]: https://kind.sigs.k8s.io/
