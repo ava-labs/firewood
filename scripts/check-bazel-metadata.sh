@@ -17,7 +17,7 @@ cd -P "$tmp/src"
 printf 'startup --batch\nstartup --output_base="%s/output"\n' "$tmp" >.bazelrc.local
 ./scripts/run-just.sh update-bazel-metadata
 
-for file in MODULE.bazel MODULE.bazel.lock ffi_crate_deps.bzl Cargo.bazel.lock; do
+for file in MODULE.bazel MODULE.bazel.lock ffi_crate_deps.bzl .bazel/Cargo.toml .bazel/Cargo.lock Cargo.lock; do
     if ! diff -u "$root/$file" "$file"; then
         echo "error: $file is stale. Run just update-bazel-metadata." >&2
         exit 1

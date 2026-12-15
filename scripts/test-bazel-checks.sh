@@ -16,7 +16,7 @@ git add -A
 
 # The generated metadata must not depend on how Cargo encodes the checkout path.
 ./scripts/update-bazel-ffi-crates.sh >"$tmp/output" 2>&1 || { cat "$tmp/output" >&2; exit 1; }
-git diff --exit-code -- MODULE.bazel ffi_crate_deps.bzl Cargo.bazel.lock
+git diff --exit-code -- Cargo.lock ffi_crate_deps.bzl .bazel/Cargo.toml .bazel/Cargo.lock
 
 # Stale content must fail even when the file was already modified, and checking
 # must not replace the contributor's edits.
@@ -28,19 +28,6 @@ if ./scripts/check-bazel-metadata.sh >"$tmp/output" 2>&1; then
 fi
 cmp "$tmp/stale" ffi_crate_deps.bzl
 grep -q 'ffi_crate_deps.bzl is stale' "$tmp/output" || { cat "$tmp/output" >&2; exit 1; }
-
-# A missing closing marker must not truncate the module or change other output.
-awk '$0 != "# END GENERATED FFI CRATES"' MODULE.bazel >"$tmp/module"
-cp "$tmp/module" MODULE.bazel
-cp Cargo.bazel.lock "$tmp/lock"
-if ./scripts/update-bazel-ffi-crates.sh >"$tmp/output" 2>&1; then
-    echo 'error: generator accepted a missing closing marker' >&2
-    exit 1
-fi
-cmp "$tmp/module" MODULE.bazel
-cmp "$tmp/stale" ffi_crate_deps.bzl
-cmp "$tmp/lock" Cargo.bazel.lock
-grep -q 'exactly one ordered pair' "$tmp/output" || { cat "$tmp/output" >&2; exit 1; }
 
 if BAZEL_REMOTE_CACHE_URL=http://invalid BAZEL_REMOTE_CACHE_AUTH_HEADER=Authorization=test \
     ./scripts/test-ffi-bazel.sh >"$tmp/output" 2>&1; then

@@ -61,7 +61,7 @@
       "**/BUILD.bazel",
       "MODULE.bazel",
       "MODULE.bazel.lock",
-      "Cargo.bazel.lock",
+      ".bazel/Cargo.lock",
       "ffi_crate_deps.bzl",
     ],
   }

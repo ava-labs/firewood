@@ -35,13 +35,12 @@ cargo --locked -Z unstable-options build \
 # out units that only that build script needs (cbindgen and its dependencies).
 jq -r '
     .units as $units
-    | [range($units | length) | select($units[.].target.kind == ["custom-build"]
-        and ($units[.].pkg_id | test("#firewood-ffi@")))] as $skip
+    | $units[.roots[0]].pkg_id as $ffi
     | {todo: .roots, seen: {}}
     | until(.todo == [];
         .todo[0] as $i
         | .todo |= .[1:]
-        | if .seen[$i | tostring] or ($skip | index($i)) then .
+        | if .seen[$i | tostring] or ($units[$i] | .pkg_id == $ffi and .target.kind == ["custom-build"]) then .
           else .seen[$i | tostring] = true | .todo += [$units[$i].dependencies[].index] end)
     | .seen | keys | map($units[tonumber])[]
     | select(.mode == "build" and (.target.kind | index("custom-build") | not))
@@ -115,7 +114,10 @@ expected=$(sort <<'LINES'
 +target rlib jiff_core@0.1.5 feature=tz-fat
 LINES
 )
-diff -u "$tmp/cargo.txt" "$tmp/bazel.txt" | grep -E '^[-+][^-+]' | sort >"$tmp/actual" || true
+{
+    comm -23 "$tmp/cargo.txt" "$tmp/bazel.txt" | sed 's/^/-/'
+    comm -13 "$tmp/cargo.txt" "$tmp/bazel.txt" | sed 's/^/+/'
+} | sort >"$tmp/actual"
 
 if ! cmp -s "$tmp/actual" <(echo "$expected"); then
     unexpected=$(comm -23 "$tmp/actual" <(echo "$expected"))

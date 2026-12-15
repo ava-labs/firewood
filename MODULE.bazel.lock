@@ -238,7 +238,7 @@
     "@@rules_rust+//crate_universe:extensions.bzl%crate": {
       "general": {
         "bzlTransitiveDigest": "ztZzFvEyXGwXUApy7lHKngE/OxNPl9q6tXLAppqhmqA=",
-        "usagesDigest": "o+eBffqqHm+Cd78AtYyq3euDj6PhI8whK3I7N18J6J4=",
+        "usagesDigest": "YCTai3K44nlDZHEw1ZN7lEXnsvD6QYQ6NCC91iP7x18=",
         "recordedInputs": [
           "ENV:CARGO_BAZEL_DEBUG \\0",
           "ENV:CARGO_BAZEL_GENERATOR_SHA256 \\0",
@@ -259,7 +259,8 @@
           "REPO_MAPPING:rules_rust+,bazel_tools bazel_tools",
           "REPO_MAPPING:rules_rust+,rules_cc rules_cc+",
           "REPO_MAPPING:rules_rust+,rules_rust rules_rust+",
-          "FILE:@@//Cargo.bazel.lock 0b458e5d23890af5f9b1af478aacfd1b9f5904b7a911fb7d046ef78819d235c8"
+          "FILE:@@//.bazel/Cargo.lock 44ab58a6dfce531091d75764f52412e0e3c7860b71b5d01f01814884df3d96a1",
+          "FILE:@@//.bazel/Cargo.toml f4d69a381bcf7944afd547f5a78824a81c7338a27570949cc01615648a48ffab"
         ],
         "generatedRepoSpecs": {
           "firewood_crates": {

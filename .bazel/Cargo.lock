@@ -351,50 +351,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "direct-cargo-bazel-deps"
-version = "0.0.1"
-dependencies = [
- "arc-swap",
- "arity-arrays",
- "bitfield",
- "bumpalo",
- "bytemuck",
- "bytemuck_derive",
- "derive-where",
- "enum-as-inner",
- "env_logger",
- "fastrace",
- "fjall",
- "git-version",
- "hex",
- "indicatif",
- "integer-encoding",
- "lender",
- "log",
- "lru",
- "lru-mem",
- "metrics",
- "metrics-collector-prometheus",
- "nonzero_ext",
- "parking_lot 0.13.0",
- "proc-macro2",
- "quote",
- "rayon",
- "sha2",
- "sha3",
- "smallvec",
- "stacker",
- "syn 3.0.10",
- "thiserror",
- "tikv-jemalloc-ctl",
- "tikv-jemallocator",
- "triomphe",
- "typed-builder",
- "weak-table",
- "zstd",
-]
-
-[[package]]
 name = "double-ended-peekable"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -539,6 +495,50 @@ name = "find-msvc-tools"
 version = "0.1.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
+
+[[package]]
+name = "firewood-ffi-deps"
+version = "0.0.0"
+dependencies = [
+ "arc-swap",
+ "arity-arrays",
+ "bitfield",
+ "bumpalo",
+ "bytemuck",
+ "bytemuck_derive",
+ "derive-where",
+ "enum-as-inner",
+ "env_logger",
+ "fastrace",
+ "fjall",
+ "git-version",
+ "hex",
+ "indicatif",
+ "integer-encoding",
+ "lender",
+ "log",
+ "lru",
+ "lru-mem",
+ "metrics",
+ "metrics-collector-prometheus",
+ "nonzero_ext",
+ "parking_lot 0.13.0",
+ "proc-macro2",
+ "quote",
+ "rayon",
+ "sha2",
+ "sha3",
+ "smallvec",
+ "stacker",
+ "syn 3.0.10",
+ "thiserror",
+ "tikv-jemalloc-ctl",
+ "tikv-jemallocator",
+ "triomphe",
+ "typed-builder",
+ "weak-table",
+ "zstd",
+]
 
 [[package]]
 name = "fjall"

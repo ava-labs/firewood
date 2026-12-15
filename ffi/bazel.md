@@ -104,8 +104,8 @@ dependencies, run:
 just update-bazel-metadata
 ```
 
-Commit every file that it changes: `MODULE.bazel`, `MODULE.bazel.lock`,
-`Cargo.bazel.lock`, and `ffi_crate_deps.bzl`.
+Commit the generated manifest and lockfile under `.bazel/`, `ffi_crate_deps.bzl`,
+and `MODULE.bazel.lock` if they change.
 
 `just prepush` runs these checks, and `just prepush-lite` runs the first two.
 CI runs all of them on Linux and macOS:
@@ -130,17 +130,15 @@ just ci-test-ffi-bazel                 # build //ffi:ffi and run //ffi:ffi_test
   run on the build machine, not to go into the library.
 - **crate_universe:** the part of rules_rust that turns Cargo dependencies into
   Bazel targets.
-- **Spec:** a `crate.spec` entry in `MODULE.bazel`. It names one third-party
-  crate, its version, and its features.
 - **Root module:** the Bazel module where the build starts. When AvalancheGo
   builds Firewood, AvalancheGo is the root module.
 
 ### Build Graph
 
 ```text
-Cargo build plan ──update-bazel-ffi-crates.sh──▶ specs + ffi_crate_deps.bzl
+Cargo build plan ──update-bazel-ffi-crates.sh──▶ .bazel/Cargo.toml + ffi_crate_deps.bzl
                                                         │
-Cargo.bazel.lock ──crate_universe (from_specs)──▶ @firewood_crates (third-party crates)
+.bazel/Cargo.lock ──crate_universe (from_cargo)──▶ @firewood_crates (third-party crates)
                                                         │
 //metrics, //storage, //firewood, //firewood-macros ◀───┘  hand-written Rust targets
             │
@@ -168,12 +166,12 @@ The generator,
 reads the build plan for `cargo build -p firewood-ffi --features logger` and
 writes three things:
 
-- **Specs** in `MODULE.bazel`, one for each third-party crate that a Firewood
-  crate uses directly. Each spec sets the crate's `Cargo.lock` version and
-  exactly the features that Cargo enables (`default_features = False`).
+- **[`.bazel/Cargo.toml`](../.bazel/Cargo.toml)**, a standalone manifest with
+  the pinned versions and resolved features of the FFI's direct third-party
+  dependencies. Cargo and `crate.from_cargo` both read this manifest.
 - **[`ffi_crate_deps.bzl`](../ffi_crate_deps.bzl)**, the third-party
   dependency labels and package versions for the hand-written Rust targets.
-- **`Cargo.bazel.lock`**, the lockfile that crate_universe reads instead of
+- **`.bazel/Cargo.lock`**, the lockfile that crate_universe reads instead of
   `Cargo.lock`.
 
 crate_universe lets Cargo resolve everything below those direct dependencies.
@@ -298,8 +296,7 @@ cover:
   (`just ci-check-bazel-cargo-equivalence`).
   This includes the crate names and `crate_features` in the hand-written
   `BUILD.bazel` files.
-- The specs, `ffi_crate_deps.bzl`, `Cargo.bazel.lock`, and `MODULE.bazel.lock`
-  agree with `Cargo.lock` and the Cargo manifests
+- The generated Bazel files agree with the workspace `Cargo.lock` and manifests
   (`just ci-check-bazel-metadata`). Change these files only with
   `just update-bazel-metadata`.
 - `rust-version` and `edition` in `Cargo.toml` match `rust.toolchain` in
@@ -324,24 +321,19 @@ cover:
     resolve features for one workspace member. Cargo can do this only with an
     unstable option
     ([cargo#14774](https://github.com/rust-lang/cargo/issues/14774)), and
-    rules_rs cannot. Also, rules_rs has no `crate.spec`, and it replaces the
+    rules_rs cannot. It would also replace the
     rules_rust toolchains that AvalancheGo registers.
   - Accept the extra features. Bazel builds would then differ from the
     published libraries.
-- **Specs copy Cargo's resolved features, for direct dependencies only.**
-  When the specs copy Cargo's results, Bazel matches Cargo without repeating
-  Cargo's resolution rules. Specs cannot list every crate: a spec names a
-  package once, but the dependencies use two versions of some crates, such as
-  `rand` and `parking_lot`.
 - **A separate lockfile, from the generator.** Each time crate_universe runs,
   it writes its result to its `cargo_lockfile`. If that file were `Cargo.lock`,
   crate_universe would remove every crate that the FFI does not use.
   - rules_rust supplies `skip_cargo_lockfile_overwrite` for projects that
     manage their own lockfile
     ([rules_rust#3522](https://github.com/bazelbuild/rules_rust/issues/3522)).
-    With `crate.from_specs`, this option makes feature resolution fail
-    (`Failed to copy Cargo.lock ... explicit_proc_macro_deps`), because the
-    generated package has no `Cargo.lock` to copy.
+    With the pinned rules_rust release, pointing this option at the root
+    lockfile fails during feature resolution: the temporary project for
+    proc-macro dependencies cannot find its `Cargo.lock`.
   - The generator writes the file that crate_universe writes, not a full copy
     of `Cargo.lock` for crate_universe to reduce. `MODULE.bazel.lock` records
     the hash of the file that crate_universe reads, not the one it writes, so
@@ -372,11 +364,8 @@ cover:
     [rules_rust#4456](https://github.com/bazelbuild/rules_rust/issues/4456)
     resolves features with Cargo's own resolver and should remove the `syn` 3
     and `jiff-core` differences.
-  - If `skip_cargo_lockfile_overwrite` works with `crate.from_specs`, set it,
-    point crate_universe at `Cargo.lock`, and delete `Cargo.bazel.lock`.
-  - If `just ci-check-bazel-metadata` reports a change to `Cargo.bazel.lock`,
-    crate_universe generates its package or lockfile differently from the
-    generator, so update the generator to match.
+  - If `skip_cargo_lockfile_overwrite` can use the root `Cargo.lock` without
+    changing it or the resolved dependencies, remove `.bazel/Cargo.lock`.
 - **If the FFI gets a platform-specific dependency**, the generator fails;
   extend it to generate `select` branches.
 - **If Bazel builds go to production**, add a configuration that matches
