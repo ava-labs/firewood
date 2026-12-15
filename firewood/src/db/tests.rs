@@ -144,6 +144,86 @@ mod key_length {
     }
 }
 
+mod value_length {
+    use firewood_macros::hash_mode;
+    use firewood_storage::BranchNode;
+    use firewood_storage::EthHash;
+    use firewood_storage::HashMode;
+    use firewood_storage::MerkleDbHash;
+    use test_case::test_matrix;
+
+    use super::TestDb;
+    use crate::api::BatchOp;
+    use crate::api::Db as _;
+    use crate::api::DbView as _;
+    use crate::api::Error;
+    use crate::api::MAX_KEY_BYTES;
+    use crate::api::MAX_VALUE_BYTES;
+    use crate::api::Proposal as _;
+    use crate::db::DbConfig;
+    use crate::db::UseParallel;
+
+    type Op = BatchOp<Vec<u8>, Vec<u8>>;
+
+    fn put(key: &[u8], value_len: usize) -> Op {
+        BatchOp::Put {
+            key: key.to_vec(),
+            value: vec![0xCD; value_len],
+        }
+    }
+
+    /// Both batch paths, serial and parallel, accept a value at the limit and
+    /// reject one a byte over. The empty key takes its own path in a parallel
+    /// batch.
+    #[hash_mode]
+    #[test_matrix(
+        [b"k", b""],
+        [MAX_VALUE_BYTES, MAX_VALUE_BYTES + 1],
+        [UseParallel::Never, UseParallel::Always]
+    )]
+    fn propose_enforces_the_value_length_limit<H: HashMode>(
+        key: &[u8],
+        len: usize,
+        use_parallel: UseParallel,
+    ) {
+        let db =
+            TestDb::<H>::new_with_config(DbConfig::builder().use_parallel(use_parallel).build());
+        let result = db.propose(vec![put(key, len)]).map(drop);
+        if len <= MAX_VALUE_BYTES {
+            assert!(result.is_ok(), "{result:?}");
+        } else {
+            assert!(
+                matches!(result, Err(Error::ValueTooLarge { len: got, max }) if got == len && max == MAX_VALUE_BYTES),
+                "{result:?}"
+            );
+        }
+    }
+
+    /// A value at the limit is persisted even in the largest node that can hold
+    /// it, a branch with the longest partial path and every child.
+    #[hash_mode]
+    #[test]
+    fn value_at_the_limit_survives_reopen<H: HashMode>() {
+        let db = TestDb::<H>::new();
+        let branch_key = vec![0xAB; MAX_KEY_BYTES - 1];
+        let mut batch = vec![put(&branch_key, MAX_VALUE_BYTES)];
+        batch.extend((0..BranchNode::MAX_CHILDREN as u8).map(|nibble| {
+            let mut key = branch_key.clone();
+            key.push(nibble << 4);
+            put(&key, 1)
+        }));
+        db.propose(batch).unwrap().commit().unwrap();
+
+        let db = db.reopen();
+        let root = db.root_hash().expect("the revision was persisted");
+        let stored = db.revision(root).unwrap().val(&branch_key).unwrap();
+        assert!(
+            stored.is_some_and(|value| *value == *vec![0xCD; MAX_VALUE_BYTES]),
+            "the value did not survive the reopen"
+        );
+    }
+}
+
 mod account_depth_inline_storage {
     use firewood_storage::EthHash;
     use firewood_storage::HashMode;

@@ -2146,3 +2146,21 @@ func TestUpdateEnforcesKeyLengthLimit(t *testing.T) {
 	_, err = db.Update([]BatchOp{Put(oneOver, []byte("v"))})
 	r.ErrorContains(err, "key of 1025 bytes exceeds the supported maximum of 1024 bytes")
 }
+
+// TestUpdateEnforcesValueLengthLimit checks that a value at the limit is
+// applied and a value one byte over is refused with the limit in the message.
+func TestUpdateEnforcesValueLengthLimit(t *testing.T) {
+	r := require.New(t)
+	db := newTestDatabase(t)
+
+	const limit = 8 << 20
+	atLimit := make([]byte, limit)
+	_, err := db.Update([]BatchOp{Put([]byte("k"), atLimit)})
+	r.NoError(err)
+	got, err := db.Get([]byte("k"))
+	r.NoError(err)
+	r.Len(got, limit)
+
+	_, err = db.Update([]BatchOp{Put([]byte("k"), make([]byte, limit+1))})
+	r.ErrorContains(err, "value of 8388609 bytes exceeds the supported maximum of 8388608 bytes")
+}
