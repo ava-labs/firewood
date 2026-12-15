@@ -4,7 +4,7 @@
 # aligned with the FFI target so logging dependencies resolve consistently.
 
 load("@rules_rust//rust:defs.bzl", "rust_library")
-load("//:ffi_crate_deps.bzl", "CRATE_DEPS")
+load("//:ffi_crate_deps.bzl", "CRATE_DEPS", "CRATE_VERSIONS")
 
 rust_library(
     name = "firewood",
@@ -20,7 +20,7 @@ rust_library(
     proc_macro_deps = [
         "//firewood-macros",
     ] + CRATE_DEPS["firewood"]["proc_macro_deps"],
-    # Only Firewood's Bazel targets use this implementation directly.
+    version = CRATE_VERSIONS["firewood"],
     visibility = ["//:__subpackages__"],
     deps = [
         "//metrics:firewood-metrics",

@@ -7,7 +7,7 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 load("@rules_cc//cc:defs.bzl", "cc_library")
 load("@rules_rust//rust:defs.bzl", "rust_static_library")
-load("//:ffi_crate_deps.bzl", "CRATE_DEPS")
+load("//:ffi_crate_deps.bzl", "CRATE_DEPS", "CRATE_VERSIONS")
 
 _HASH_MODES = [
     "ethhash",
@@ -55,6 +55,7 @@ rust_static_library(
     crate_name = "firewood_ffi",
     crate_root = "src/lib.rs",
     edition = "2024",
+    version = CRATE_VERSIONS["ffi"],
     deps = _RUST_FFI_DEPS,
 )
 

@@ -67,35 +67,25 @@ update-bazel-metadata:
     ./scripts/update-bazel-ffi-crates.sh
     ./scripts/run-bazel.sh mod tidy
 
-# Check that regenerating Bazel module metadata leaves tracked files unchanged.
+# Check generated Bazel metadata against the working tree without changing it.
 ci-check-bazel-metadata:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    before=$(git status --porcelain)
-    ./scripts/run-just.sh update-bazel-metadata
-    after=$(git status --porcelain)
-    if [[ "$before" != "$after" ]]; then
-        echo "error: Bazel metadata is stale. Run just update-bazel-metadata and commit the changes." >&2
-        git --no-pager diff
-        exit 1
-    fi
+    ./scripts/check-bazel-metadata.sh
 
-# Check that Cargo's Rust version and edition match Bazel's Rust toolchain.
+# Exercise Bazel metadata and cache validation failure paths.
+ci-test-bazel-checks:
+    ./scripts/test-bazel-checks.sh
+
+# Check that Cargo's MSRV and edition match Bazel's Rust toolchain.
 ci-check-bazel-toolchain:
     ./scripts/check-bazel-toolchain.sh
 
-# Check that Bazel compiles the FFI's Rust crates with the same settings as Cargo.
+# Compare selected Rust compile settings for the Bazel and Cargo FFI builds.
 ci-check-bazel-cargo-equivalence:
     ./scripts/check-bazel-cargo-equivalence.sh
 
-# Configure the optional CI remote cache.
-ci-configure-bazel-remote-cache:
-    ./scripts/configure-bazel-remote-cache.sh
-
 # Build and test the Bazel FFI.
 ci-test-ffi-bazel:
-    ./scripts/run-bazel.sh build //ffi:ffi
-    ./scripts/run-bazel.sh test //ffi:ffi_test
+    ./scripts/test-ffi-bazel.sh
 
 # Check for unused Rust dependencies as CI does.
 ci-machete:
@@ -157,6 +147,7 @@ lint:
     ./scripts/run-just.sh ci-check-bazel-metadata
     ./scripts/run-just.sh ci-check-bazel-toolchain
     ./scripts/run-just.sh ci-check-bazel-cargo-equivalence
+    ./scripts/run-just.sh ci-test-bazel-checks
     ./scripts/run-just.sh ci-machete
 
 # Run macOS-compatible CI unit tests (differential fuzzing remains Linux-only).

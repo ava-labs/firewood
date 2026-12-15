@@ -5,7 +5,7 @@
 
 load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
 load("@rules_rust//rust:defs.bzl", "rust_library")
-load("//:ffi_crate_deps.bzl", "CRATE_DEPS")
+load("//:ffi_crate_deps.bzl", "CRATE_DEPS", "CRATE_VERSIONS")
 
 # build.rs declares platform-specific configuration, including the Linux-only
 # io_uring alias. Compile it through rules_rust instead of duplicating that logic.
@@ -13,6 +13,7 @@ cargo_build_script(
     name = "storage_build_script",
     srcs = ["build.rs"],
     edition = "2024",
+    version = CRATE_VERSIONS["storage"],
     deps = CRATE_DEPS["storage"]["build_deps"],
 )
 
@@ -30,7 +31,7 @@ rust_library(
     edition = "2024",
     # Procedural macros compile in a separate phase.
     proc_macro_deps = CRATE_DEPS["storage"]["proc_macro_deps"],
-    # Only Firewood's Bazel targets use this implementation directly.
+    version = CRATE_VERSIONS["storage"],
     visibility = ["//:__subpackages__"],
     # The build script supplies configuration and native-link metadata.
     deps = [

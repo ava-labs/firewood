@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
-# Check that Bazel compiles the FFI's Rust crates with the same settings as
-# Cargo. See ffi/bazel.md, "Equivalence with the Cargo Build".
+# Compare selected settings for the FFI's Rust crates between Bazel and Cargo.
+# See ffi/bazel.md, "Equivalence with the Cargo Build".
 #
 # Neither build compiles anything here: Cargo prints its build plan with
 # --unit-graph and Bazel prints its compile commands with aquery. For every
@@ -37,8 +37,6 @@ cargo --locked -Z unstable-options build \
 }
 
 # Each line is "<context> <crate type> <crate name>@<version> <setting>=<value>".
-# Workspace crates use the version "workspace" because Bazel does not record
-# their Cargo version.
 
 # Bazel uses the checked-in firewood.h instead of running ffi/build.rs, so leave
 # out units that only that build script needs (cbindgen and its dependencies).
@@ -54,9 +52,8 @@ jq -r '
           else .seen[$i | tostring] = true | .todo += [$units[$i].dependencies[].index] end)
     | .seen | keys | map($units[tonumber])[]
     | select(.mode == "build" and (.target.kind | index("custom-build") | not))
-    | (.pkg_id | split("#")[1] | split("@")) as [$_, $version]
+    | (.pkg_id | split("#") | last | split("@") | last) as $version
     | (.target.name | gsub("-"; "_")) as $name
-    | (if (.pkg_id | startswith("path+")) then "workspace" else $version end) as $version
     | (if .platform == null then "host" else "target" end) as $context
     | (.target.kind[0] | if . == "lib" then "rlib" else . end) as $kind
     | "\($context) \($kind) \($name)@\($version)" as $key
@@ -96,7 +93,7 @@ jq -r '
        | $a[$i] | ltrimstr("feature=\"") | rtrimstr("\"")] as $features
     | (if $tool[.configurationId | tostring] then "host" else "target" end) as $context
     | (.arguments[] | select(startswith("--crate-type=")) | ltrimstr("--crate-type=")) as $kind
-    | (if ($l | startswith("//")) then "workspace" else $env.CARGO_PKG_VERSION end) as $version
+    | $env.CARGO_PKG_VERSION as $version
     | (.arguments[] | select(startswith("--crate-name=")) | ltrimstr("--crate-name=")) as $name
     | "\($context) \($kind) \($name)@\($version)" as $key
     | (flag("opt-level")) as $opt
@@ -145,4 +142,4 @@ if ! cmp -s "$tmp/actual" <(echo "$expected"); then
     exit 1
 fi
 
-echo "Bazel and Cargo compile the FFI's $(cut -d' ' -f1-3 "$tmp/cargo.txt" | sort -u | wc -l) Rust crate units with the same settings, apart from the accepted differences."
+echo "Bazel and Cargo compile the FFI's $(cut -d' ' -f1-3 "$tmp/cargo.txt" | sort -u | wc -l) Rust crate units with the same checked settings, apart from the accepted differences."

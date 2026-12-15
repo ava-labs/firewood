@@ -110,7 +110,7 @@ To trigger this build, [attach-static-libs](../.github/workflows/attach-static-l
 Bazel consumers that need to build Firewood from source can depend on
 `@firewood//ffi:ffi`, which keeps the import path
 `github.com/ava-labs/firewood-go/ffi`. Ordinary Go builds are unaffected and
-continue to use the published module. See [Bazel Build of the Go FFI](bazel.md)
+continue to use the published module. See [Bazel Build of the Go FFI](./bazel.md)
 for consumer setup, validation commands, and how the Bazel build compares with
 the Cargo build.
 

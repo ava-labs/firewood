@@ -151,7 +151,12 @@ jobs:
           path: firewood-go
 
       - name: Copy FFI Source Code
-        run: cp -r firewood/ffi firewood-go
+        run: |
+          cp -r firewood/ffi firewood-go
+          # The source-build package requires the full Firewood workspace.
+          rm -f firewood-go/ffi/{BUILD.bazel,bazel.md}
+          source_url="https://github.com/ava-labs/firewood/blob/$(git -C firewood rev-parse HEAD)"
+          sed -i "s|(./bazel.md)|($source_url/ffi/bazel.md)|g; s|(\.\./\.github/|($source_url/.github/|g" firewood-go/ffi/README.md
 
       - name: Switch to Static Libs CGO Mode
         working-directory: firewood-go/ffi
@@ -179,6 +184,9 @@ jobs:
           pushd ffi
           go mod edit -module github.com/ava-labs/firewood-go/ffi
           popd
+          test ! -e ffi/BUILD.bazel
+          test ! -e ffi/bazel.md
+          grep -Fq "https://github.com/ava-labs/firewood/blob/$(git -C ../firewood rev-parse HEAD)/ffi/bazel.md" ffi/README.md
           git add .
           git commit -m "firewood ci $GITHUB_SHA: attach firewood static libs"
           git push -u --force origin -- "$TARGET_BRANCH"

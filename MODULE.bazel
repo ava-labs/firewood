@@ -1,6 +1,6 @@
 module(
     name = "firewood",
-    # This source-only module is consumed through git_override, not a BCR release.
+    # This source-only module is pinned by source revision, not a BCR release.
     version = "0.0.0",
 )
 
@@ -34,9 +34,7 @@ register_toolchains("@rust_toolchains//:all")
 crate = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate")
 crate.from_specs(
     name = "firewood_crates",
-    # crate_universe writes its resolution back to this file, so it must not be
-    # Cargo.lock. scripts/update-bazel-ffi-crates.sh generates it from Cargo.lock;
-    # see ffi/bazel.md, "Third-Party Crates".
+    # For lockfile ownership, see ffi/bazel.md, "Design Decisions".
     cargo_lockfile = "//:Cargo.bazel.lock",
     # Keep in sync with the triples in scripts/update-bazel-ffi-crates.sh.
     supported_platform_triples = [

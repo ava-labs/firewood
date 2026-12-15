@@ -32,31 +32,55 @@ library and the Go bindings in one build. The consumer keeps the same Go import
 path and `go.mod` dependency, and Bazel replaces only the code behind that
 import path. Builds that do not use Bazel do not change.
 
-The Bazel build must produce the same library as Cargo, with the same crates,
-features, and compiler settings. CI checks this, and
-[Known Differences](#known-differences) lists the few differences that Bazel
-cannot avoid.
+CI compares Bazel `fastbuild` with Cargo's debug build plan for the FFI: crate
+names, package versions, editions, features, and selected code generation
+settings. It also runs the Go FFI tests. This is not a comparison with the
+published `maxperf` archive or a check that the binaries or compilers are
+identical. See [Known Differences](#known-differences) before choosing a
+release configuration.
 
 ## Usage
 
 ### Consuming the FFI from Another Bazel Module
 
-1. Add a `firewood` module dependency with a `git_override` that points at a
-   Firewood commit that Bazel can download. Firewood is not in the Bazel
-   Central Registry.
-2. In your root module, register the Rust toolchain from
-   [`MODULE.bazel`](../MODULE.bazel). A dependency module cannot select
-   toolchains for the build.
-3. On Linux, copy the linker settings from Firewood's [`.bazelrc`](../.bazelrc),
-   because Bazel does not read the `.bazelrc` of a dependency. Without them,
-   Bazel can select the gold linker, which is deprecated and links Rust code
-   incorrectly.
-4. Keep the Go import path `github.com/ava-labs/firewood-go/ffi`. In
-   `BUILD.bazel` files, make Go targets that import it depend on
-   `@firewood//ffi:ffi`.
+In a Go Bazel workspace, keep the published dependency in `go.mod`. Pin the
+Firewood source separately in your root `MODULE.bazel`; it is not in the Bazel
+Central Registry. For example, replace the two placeholders below with a full
+commit ID and the base64-encoded SHA-256 digest of its downloaded tarball:
 
-AvalancheGo is the reference consumer. See its
-[Bazel documentation](https://github.com/ava-labs/avalanchego/blob/master/docs/bazel.md).
+```starlark
+bazel_dep(name = "firewood", version = "0.0.0")
+bazel_dep(name = "rules_rust", version = "0.69.0")
+
+FIREWOOD_COMMIT = "<commit>"
+archive_override(
+    module_name = "firewood",
+    urls = ["https://github.com/ava-labs/firewood/archive/" + FIREWOOD_COMMIT + ".tar.gz"],
+    strip_prefix = "firewood-" + FIREWOOD_COMMIT,
+    integrity = "sha256-<digest>",
+)
+
+rust = use_extension("@rules_rust//rust:extensions.bzl", "rust")
+rust.toolchain(edition = "2024", versions = ["1.100.0"])
+use_repo(rust, "rust_toolchains")
+register_toolchains("@rust_toolchains//:all")
+```
+
+If your workspace already configures Rust, align that registration with the
+Firewood revision's [`MODULE.bazel`](../MODULE.bazel) instead of adding a
+second one. For Linux, copy the platform-specific config switch and BFD linker
+settings from [`.bazelrc`](../.bazelrc) to avoid linking Rust with gold.
+
+For Gazelle, put this directive in the root `BUILD.bazel` and regenerate your
+Go targets. Without Gazelle, add `@firewood//ffi:ffi` to the `deps` of each Go
+target that imports the FFI. Neither approach changes the Go import.
+
+```starlark
+# gazelle:resolve go github.com/ava-labs/firewood-go/ffi @firewood//ffi:ffi
+```
+
+Run `bazel test` on a Go target that opens a Firewood database to check the
+Rust, C, and Go link in your workspace.
 
 ### Validating Changes in Firewood
 
@@ -85,8 +109,9 @@ CI runs all of them on Linux and macOS:
 
 ```sh
 just ci-check-bazel-metadata           # generated Bazel metadata is current
-just ci-check-bazel-toolchain          # Cargo and Bazel use the same Rust version and edition
-just ci-check-bazel-cargo-equivalence  # Bazel compiles each crate with Cargo's settings
+just ci-check-bazel-toolchain          # Bazel's Rust pin matches the workspace MSRV and edition
+just ci-check-bazel-cargo-equivalence  # compare crate compile settings
+just ci-test-bazel-checks              # test metadata and cache validation failures
 just ci-test-ffi-bazel                 # build //ffi:ffi and run //ffi:ffi_test
 ```
 
@@ -144,7 +169,7 @@ writes three things:
   crate uses directly. Each spec sets the crate's `Cargo.lock` version and
   exactly the features that Cargo enables (`default_features = False`).
 - **[`ffi_crate_deps.bzl`](../ffi_crate_deps.bzl)**, the third-party
-  dependencies of each Firewood crate, which the `BUILD.bazel` files load.
+  dependency labels and package versions for the hand-written Rust targets.
 - **`Cargo.bazel.lock`**, the lockfile that crate_universe reads instead of
   `Cargo.lock`.
 
@@ -156,23 +181,16 @@ The generator reads the build plan for each platform in
 `supported_platform_triples` and fails if the platforms need different
 dependencies, because the generated lists have no platform-specific parts.
 
-crate_universe never reads or writes `Cargo.lock`. Instead, it resolves the
-specs as dependencies of a package that it generates,
-`direct-cargo-bazel-deps`, and writes the result to `Cargo.bazel.lock`. The
-generator resolves the same package with Cargo, starting from `Cargo.lock`, so
-it already writes what crate_universe would write: the `Cargo.lock` entries for
-the specs and their dependencies, plus the generated package. When
-crate_universe writes the file, nothing changes, and one `bazel mod tidy`
-records its hash in `MODULE.bazel.lock`.
+For why Bazel needs a separate lockfile, see [Design Decisions](#design-decisions).
 
 ### What the Root Module Controls
 
-Bazel uses toolchains and `.bazelrc` settings from the root module only. When
-Firewood is a dependency, the consumer's Rust toolchain, Go SDK, and linker
-settings apply. Firewood's settings apply only when Firewood is the root module,
-as in Firewood's CI. That is why consumers must register the Rust toolchain and
-copy the linker settings, and why Firewood's `cgocheck2` setting does not reach
-them.
+Dependency modules can register toolchains, but the root module's registrations
+have priority. In particular, the rules_rust extension takes its toolchain
+configuration from the root module or its own defaults, not from Firewood's
+toolchain tag when Firewood is a dependency. A consumer's Go SDK likewise takes
+precedence over Firewood's test SDK with `cgocheck2`. Bazel does not import a
+dependency's `.bazelrc`.
 
 ## Maintainer Guidance
 
@@ -194,10 +212,9 @@ read-only from read-write access, so give those secrets only to jobs trusted to
 populate the cache. A configured but unreachable cache can fail the build
 instead of falling back to local execution.
 
-[`scripts/configure-bazel-remote-cache.sh`](../scripts/configure-bazel-remote-cache.sh)
-appends the configuration and authorization header to the ignored
-`.bazelrc.local`. Do not print, commit, or upload that file. The configuration is
-CI-only; consumers choose their own cache settings.
+The [build and test recipe](../scripts/test-ffi-bazel.sh) passes both Bazel
+commands a private temporary rc file and removes it on exit. No credentials
+belong in the workspace; consumers choose their own cache settings.
 
 When changing this setup, validate in CI that a build populates the cache and a
 subsequent run on a fresh runner reports remote cache hits. Also check that jobs
@@ -253,6 +270,10 @@ does.
 The builds also differ in these ways, which the equivalence check does not
 cover:
 
+- **Build provenance.** Bazel pins Rust to the workspace's minimum supported
+  version; Cargo CI uses the current stable compiler. A source archive also
+  lacks the Git metadata needed for the optional `git describe` field in new
+  database headers. The storage package version is present in both builds.
 - **Release builds.** The published libraries and the Nix build
   ([`flake.nix`](flake.nix)) use the `maxperf` Cargo profile: `panic = "abort"`,
   fat LTO, and one codegen unit. Bazel has no matching configuration. With
@@ -266,15 +287,15 @@ cover:
 
 ### Invariants
 
-- Bazel compiles every crate in the FFI's dependencies with Cargo's settings,
-  except for the known differences (`just ci-check-bazel-cargo-equivalence`).
+- Bazel compiles every crate in the FFI's dependencies with the settings
+  compared with Cargo, except for the known differences
+  (`just ci-check-bazel-cargo-equivalence`).
   This includes the crate names and `crate_features` in the hand-written
   `BUILD.bazel` files.
 - The specs, `ffi_crate_deps.bzl`, `Cargo.bazel.lock`, and `MODULE.bazel.lock`
   agree with `Cargo.lock` and the Cargo manifests
   (`just ci-check-bazel-metadata`). Change these files only with
   `just update-bazel-metadata`.
-- crate_universe never writes `Cargo.lock`.
 - `rust-version` and `edition` in `Cargo.toml` match `rust.toolchain` in
   `MODULE.bazel` (`just ci-check-bazel-toolchain`).
 - `//ffi:ffi` keeps the published import path, so consumers use the same
@@ -321,10 +342,9 @@ cover:
     with a full copy the committed files would depend on whether Bazel ran
     crate_universe again. With the generator's file, crate_universe writes
     back the same content.
-- **Compare compile settings, not libraries.** A byte-for-byte comparison of
-  the libraries would always fail, because rustc embeds paths and crate hashes
-  that Cargo and Bazel calculate differently. The same compiler, sources, and
-  settings give equivalent code, and the tests check behavior.
+- **Compare compile settings, not libraries.** rustc embeds paths and crate
+  hashes that differ between build systems. Comparing selected settings makes
+  unexpected differences actionable; the Go tests check behavior.
 - **Hand-written `BUILD.bazel` files.** The FFI crosses Rust, C, and Go.
   Gazelle generates only the Go part, so `# gazelle:ignore` in
   `ffi/BUILD.bazel` keeps the Rust library, C link options, and Go import path
@@ -356,5 +376,5 @@ cover:
 - **If Bazel builds go to production**, add a configuration that matches
   `maxperf` (panic strategy and LTO). Compare it with `cargo build-static-ffi`
   in the same way, and test it.
-- **If Firewood publishes to the Bazel Central Registry**, replace the
-  `git_override` instructions.
+- **If Firewood publishes to the Bazel Central Registry**, consumers can use a
+  registry version instead of a source archive override.
