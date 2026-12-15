@@ -55,14 +55,9 @@ impl WritableStorage for MemStore {
 impl ReadableStorage for MemStore {
     fn stream_from(&self, addr: u64) -> Result<impl OffsetReader, FileIoError> {
         firewood_counter!(READ_NODE, "from" => "memory").increment(1);
-        let bytes = self
-            .bytes
-            .lock()
-            .get(addr as usize..)
-            .unwrap_or_default()
-            .to_owned();
-
-        Ok(Cursor::new(bytes))
+        let mut cursor = Cursor::new(self.bytes.lock().clone());
+        cursor.set_position(addr);
+        Ok(cursor)
     }
 
     fn size(&self) -> Result<u64, FileIoError> {
