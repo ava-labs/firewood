@@ -122,10 +122,6 @@ expected=$(sort <<'LINES'
 +target rlib jiff_core@0.1.5 feature=tz-fat
 LINES
 )
-# Causes, in the order listed: cbindgen (built only by Cargo, for ffi/build.rs);
-# proc macros crate_universe adds although Cargo never builds them
-# (wasm-bindgen-macro, jiff-static).
-
 diff -u "$tmp/cargo.txt" "$tmp/bazel.txt" | grep -E '^[-+][^-+]' | sort >"$tmp/actual" || true
 
 if ! cmp -s "$tmp/actual" <(echo "$expected"); then

@@ -22,13 +22,20 @@ export LC_ALL=C
 
 cd "$(dirname "$0")/.."
 
-# The triples in crate.from_specs(supported_platform_triples) in MODULE.bazel.
-triples=(
-    aarch64-apple-darwin
-    aarch64-unknown-linux-gnu
-    x86_64-apple-darwin
-    x86_64-unknown-linux-gnu
+# Read the platforms from the module so every supported target is checked.
+triples=()
+while IFS= read -r triple; do triples+=("$triple"); done < <(
+    awk '/^[[:space:]]*supported_platform_triples = \[/ { in_list = 1; next }
+         in_list && /^[[:space:]]*\]/ { in_list = 0; exit }
+         in_list && /"/ { split($0, parts, "\""); print parts[2] }' MODULE.bazel
 )
+if [[ ${#triples[@]} -eq 0 ]]; then
+    echo 'error: no supported_platform_triples found in MODULE.bazel' >&2
+    exit 1
+fi
+
+# Cargo package IDs encode filesystem paths as URLs.
+root_uri=$(jq -rn --arg path "$PWD/" '$path | split("/") | map(@uri) | join("/")')
 
 begin='# BEGIN GENERATED FFI CRATES'
 end='# END GENERATED FFI CRATES'
@@ -45,7 +52,7 @@ export RUSTUP_TOOLCHAIN=
 for triple in "${triples[@]}"; do
     cargo --locked -Z unstable-options build \
         -p firewood-ffi --features logger --target "$triple" --unit-graph >"$tmp/$triple.json"
-    jq -r --arg root "$PWD/" '
+    jq -r --arg root "$root_uri" '
         .units as $units
         # Bazel uses the checked-in firewood.h instead of running ffi/build.rs.
         | [range($units | length) | select($units[.].target.kind == ["custom-build"]
@@ -107,7 +114,7 @@ fi
     echo '"""'
     echo
     echo 'CRATE_VERSIONS = {'
-    jq -r --arg root "$PWD/" '.units[] | select(.pkg_id | startswith("path+file://"))
+    jq -r --arg root "$root_uri" '.units[] | select(.pkg_id | startswith("path+file://"))
         | .pkg_id | ltrimstr("path+file://") | ltrimstr($root) | split("#")
         | "    \"\(.[0])\": \"\(.[1] | split("@") | last)\","' "$tmp/${triples[0]}.json" | sort -u
     echo '}'

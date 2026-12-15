@@ -27,6 +27,9 @@ module. It contains static libraries that
 released Firewood commits. A consumer that needs an unreleased commit, or a
 platform without a published library, must build Firewood from source.
 
+The Bazel build supports x86-64 and Arm64 GNU/Linux and Arm64 macOS. Intel
+macOS is not covered by the Bazel CI tests.
+
 The Bazel build lets a Bazel consumer such as AvalancheGo compile the Rust
 library and the Go bindings in one build. The consumer keeps the same Go import
 path and `go.mod` dependency, and Bazel replaces only the code behind that
@@ -173,9 +176,9 @@ writes three things:
 - **`Cargo.bazel.lock`**, the lockfile that crate_universe reads instead of
   `Cargo.lock`.
 
-crate_universe lets Cargo resolve everything below those direct dependencies,
-so the indirect dependencies also get the versions and features that Cargo
-uses.
+crate_universe lets Cargo resolve everything below those direct dependencies.
+The equivalence check compares the resulting versions and features, with the
+exceptions listed in [Known Differences](#known-differences).
 
 The generator reads the build plan for each platform in
 `supported_platform_triples` and fails if the platforms need different
@@ -222,19 +225,22 @@ without secrets build and test without the cache.
 
 ### Equivalence with the Cargo Build
 
-Two checks keep the builds equivalent. One compares how each crate is
-compiled, and the other compares how the result behaves.
+Two checks compare selected compile settings and exercise the resulting FFI.
 
 - **Compile settings.**
   [`scripts/check-bazel-cargo-equivalence.sh`](../scripts/check-bazel-cargo-equivalence.sh)
   reads Cargo's settings from the build plan and Bazel's from `bazel aquery`,
-  which lists Bazel's compiler commands. For every crate in the FFI's
-  dependencies, it compares the crate name, version, edition, and features.
-  For crates in the library, it also compares:
+  which lists Bazel's compiler commands. For library and proc-macro units in
+  the FFI's dependencies, it compares the crate name, version, edition, and
+  features. It excludes build-script binaries. For library units, it also
+  compares:
   - optimization level
   - debug assertions and overflow checks
   - panic strategy
-  - LTO and codegen units
+  - LTO and explicit codegen-unit settings
+
+  Cargo's incremental compilation can change the effective default number of
+  codegen units; the check does not compare that default.
 
   The check fails on any difference that
   [Known Differences](#known-differences) does not list, and on a listed
@@ -287,7 +293,7 @@ cover:
 
 ### Invariants
 
-- Bazel compiles every crate in the FFI's dependencies with the settings
+- Bazel compiles the FFI's library and proc-macro units with the settings
   compared with Cargo, except for the known differences
   (`just ci-check-bazel-cargo-equivalence`).
   This includes the crate names and `crate_features` in the hand-written
@@ -354,9 +360,9 @@ cover:
 - **Same import path as the published module.** Consumers switch between
   published libraries and source builds by changing Bazel dependencies, without
   changing Go code.
-- **No consumer test project in Firewood.** Consumers depend on the same
-  `//ffi:ffi` target that Firewood tests. Only root-module settings differ, and
-  AvalancheGo's Bazel CI tests them.
+- **No consumer test project in Firewood.** Firewood tests `//ffi:ffi`
+  directly. AvalancheGo validates its root-module configuration when it
+  integrates a Firewood revision.
 
 ### When to Revisit
 

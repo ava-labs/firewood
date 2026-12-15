@@ -52,7 +52,7 @@ debug/
 target/
 
 # Bazel output directories and local configuration
-bazel-*
+/bazel-*
 .bazelrc.local
 
 ### Golang ###
