@@ -28,5 +28,5 @@ elif [[ -n "${GITHUB_ACTIONS:-}" ]]; then
     echo '::warning::Bazel remote-cache URL or authorization is unavailable; continuing without the CI remote cache.'
 fi
 
-./scripts/run-bazel.sh ${rc:+"--bazelrc=$rc"} build //ffi:ffi
-./scripts/run-bazel.sh ${rc:+"--bazelrc=$rc"} test //ffi:ffi_test
+./scripts/run-bazel.sh ${rc:+"--bazelrc=$rc"} build -c opt //ffi:ffi
+./scripts/run-bazel.sh ${rc:+"--bazelrc=$rc"} test -c opt //ffi:ffi_test

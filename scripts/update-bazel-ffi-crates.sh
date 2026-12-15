@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 
-# Generate the third-party crates Bazel uses to build the FFI from Cargo's own
-# build plan for `cargo build -p firewood-ffi --features logger`. See
-# ffi/bazel.md, "Third-Party Crates".
+# Generate Bazel's FFI dependencies from Cargo's production build plan.
+# See ffi/bazel.md, "Third-Party Crates".
 
 set -euo pipefail
 
@@ -36,7 +35,7 @@ cargo metadata --locked --no-deps --format-version 1 | jq 'INDEX(.packages[]; .i
 # Each line is "<workspace package> <attribute> <dependency>@<version> <features>".
 for triple in "${triples[@]}"; do
     cargo --locked -Z unstable-options build \
-        -p firewood-ffi --features logger --target "$triple" --unit-graph >"$tmp/$triple.json"
+        -p firewood-ffi --features logger --profile maxperf --target "$triple" --unit-graph >"$tmp/$triple.json"
     jq -r --slurpfile workspace "$tmp/workspace.json" '
         .units as $units
         | $units[] | select(.mode == "build" and (.pkg_id | startswith("path+")))

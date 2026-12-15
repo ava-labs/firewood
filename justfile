@@ -174,8 +174,6 @@ prepush-lite:
     ./scripts/run-just.sh ci-rust test debug-logger
     ./scripts/run-just.sh ci-lint-markdown
     ./scripts/run-just.sh ci-docs
-    ./scripts/run-just.sh ci-check-bazel-metadata
-    ./scripts/run-just.sh ci-check-bazel-toolchain
 
 # Regenerate proof wire serialization snapshots for both hash modes.
 #

@@ -8,6 +8,7 @@ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 load("@rules_cc//cc:defs.bzl", "cc_library")
 load("@rules_rust//rust:defs.bzl", "rust_static_library")
 load("//:ffi_crate_deps.bzl", "CRATE_DEPS", "CRATE_VERSIONS")
+load("//:ffi_profile.bzl", "ffi_archive")
 
 _HASH_MODES = [
     "ethhash",
@@ -33,6 +34,11 @@ rust_static_library(
     ] + CRATE_DEPS["firewood-ffi"]["deps"],
 )
 
+ffi_archive(
+    name = "archive",
+    archive = ":firewood_ffi_rust",
+)
+
 # Present the Rust archive and its generated C header as the CGO dependency.
 cc_library(
     name = "firewood_ffi",
@@ -42,7 +48,7 @@ cc_library(
         "//conditions:default": [],
     }),
     visibility = ["//visibility:public"],
-    deps = [":firewood_ffi_rust"],
+    deps = [":archive"],
 )
 
 # Bazel consumers import the same path as ordinary Go consumers. Bazel replaces

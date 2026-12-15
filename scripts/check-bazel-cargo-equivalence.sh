@@ -20,10 +20,10 @@ trap 'rm -rf "$tmp"' EXIT
 # Cargo otherwise builds for the same host platform. --locked keeps Cargo from
 # rewriting Cargo.lock.
 cargo --locked -Z unstable-options build \
-    -p firewood-ffi --features logger --target "$host" --unit-graph >"$tmp/cargo.json"
+    -p firewood-ffi --features logger --profile maxperf --target "$host" --unit-graph >"$tmp/cargo.json"
 
-./scripts/run-bazel.sh aquery \
-    'mnemonic("Rustc", deps(//ffi:firewood_ffi_rust))' \
+./scripts/run-bazel.sh aquery -c opt \
+    'mnemonic("Rustc", deps(//ffi:firewood_ffi))' \
     --output=jsonproto >"$tmp/bazel.json" 2>"$tmp/bazel.log" || {
     cat "$tmp/bazel.log" >&2
     exit 1
@@ -53,10 +53,11 @@ jq -r '
        (.features[] | "\($key) feature=\(.)"),
        (select($context == "target") | .profile
         | "\($key) opt-level=\(.opt_level)",
+          "\($key) debuginfo=\(.debuginfo)",
           "\($key) debug-assertions=\(.debug_assertions)",
           "\($key) overflow-checks=\(.overflow_checks)",
           "\($key) panic=\(.panic)",
-          "\($key) lto=\(if .lto == "false" then "default" else .lto end)",
+          "\($key) lto=\(.lto)",
           "\($key) codegen-units=\(.codegen_units // "default")"))
 ' "$tmp/cargo.json" | sort -u >"$tmp/cargo.txt"
 
@@ -97,6 +98,7 @@ jq -r '
        ($features[] | "\($key) feature=\(.)"),
        (select($context == "target")
         | "\($key) opt-level=\($opt)",
+          "\($key) debuginfo=\(flag("debuginfo") // "0")",
           "\($key) debug-assertions=\($da)",
           "\($key) overflow-checks=\(flag("overflow-checks") // $da | bool)",
           "\($key) panic=\(flag("panic") // "unwind")",

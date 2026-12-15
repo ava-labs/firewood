@@ -35,12 +35,10 @@ library and the Go bindings in one build. The consumer keeps the same Go import
 path and `go.mod` dependency, and Bazel replaces only the code behind that
 import path. Builds that do not use Bazel do not change.
 
-CI compares Bazel `fastbuild` with Cargo's debug build plan for the FFI: crate
-names, package versions, editions, features, and selected code generation
-settings. It also runs the Go FFI tests. This is not a comparison with the
-published `maxperf` archive or a check that the binaries or compilers are
-identical. See [Known Differences](#known-differences) before choosing a
-release configuration.
+Use `-c opt` for production. CI compares the Rust compiler settings of that
+build with Cargo's `maxperf` build plan and runs the Go FFI tests against the
+optimized library. It does not compare archive bytes. See
+[Known Differences](#known-differences).
 
 ## Usage
 
@@ -82,8 +80,18 @@ target that imports the FFI. Neither approach changes the Go import.
 # gazelle:resolve go github.com/ava-labs/firewood-go/ffi @firewood//ffi:ffi
 ```
 
-Run `bazel test` on a Go target that opens a Firewood database to check the
-Rust, C, and Go link in your workspace.
+Run `bazel test -c opt` on a Go target that opens a Firewood database to check
+the Rust, C, and Go link in your workspace. To test a local Firewood checkout
+from an AvalancheGo workspace that resolves the import to `@firewood`, use:
+
+```sh
+bazel test -c opt --override_module=firewood=/absolute/path/to/firewood \
+  --lockfile_mode=off --nocache_test_results \
+  //database/merkle/firewood/syncer:syncer_test //vms/evm/firewood:firewood_test
+```
+
+The override replaces the pinned source for this invocation. Turning off the
+module lockfile keeps the local override out of the consumer's checkout.
 
 ### Validating Changes in Firewood
 
@@ -107,8 +115,7 @@ just update-bazel-metadata
 Commit the generated manifest and lockfile under `.bazel/`, `ffi_crate_deps.bzl`,
 and `MODULE.bazel.lock` if they change.
 
-`just prepush` runs these checks, and `just prepush-lite` runs the first two.
-CI runs all of them on Linux and macOS:
+`just prepush` and CI run these checks. `just prepush-lite` does not require Bazel:
 
 ```sh
 just ci-check-bazel-metadata           # generated Bazel metadata is current
@@ -144,14 +151,16 @@ Cargo build plan ──update-bazel-ffi-crates.sh──▶ .bazel/Cargo.toml + f
             │
 //ffi:firewood_ffi_rust   rust_static_library, crate firewood_ffi, feature "logger"
             │
+//ffi:archive             Rust archive with the FFI's compilation settings
+            │
 //ffi:firewood_ffi        cc_library: library + firewood.h + system libraries
             │
 //ffi:ffi                 go_library with cgo, import path firewood-go/ffi
 ```
 
 Firewood's own crates have hand-written `BUILD.bazel` files. Their crate names
-and features match the build plan for `cargo build -p firewood-ffi --features
-logger`. For example, storage gets both `logger` and `log`, because `logger`
+and features match `cargo build-static-ffi`. For example, storage gets both
+`logger` and `log`, because `logger`
 enables the optional `log` dependency and Cargo gives that dependency a feature
 of the same name.
 
@@ -162,9 +171,8 @@ generate it. `just ci-check-ffi-header` keeps the header current.
 ### Third-Party Crates
 
 The generator,
-[`scripts/update-bazel-ffi-crates.sh`](../scripts/update-bazel-ffi-crates.sh),
-reads the build plan for `cargo build -p firewood-ffi --features logger` and
-writes three things:
+[`scripts/update-bazel-ffi-crates.sh`](../scripts/update-bazel-ffi-crates.sh), reads
+the FFI's `maxperf` build plan and writes three things:
 
 - **[`.bazel/Cargo.toml`](../.bazel/Cargo.toml)**, a standalone manifest with
   the pinned versions and resolved features of the FFI's direct third-party
@@ -232,13 +240,10 @@ Two checks compare selected compile settings and exercise the resulting FFI.
   the FFI's dependencies, it compares the crate name, version, edition, and
   features. It excludes build-script binaries. For library units, it also
   compares:
-  - optimization level
+  - optimization level and debug information
   - debug assertions and overflow checks
   - panic strategy
   - LTO and explicit codegen-unit settings
-
-  Cargo's incremental compilation can change the effective default number of
-  codegen units; the check does not compare that default.
 
   The check fails on any difference that
   [Known Differences](#known-differences) does not list, and on a listed
@@ -253,7 +258,7 @@ Two checks compare selected compile settings and exercise the resulting FFI.
   | Full cgo pointer checks | `GOEXPERIMENT=cgocheck2` | `experiments` on the Go SDK in `MODULE.bazel` |
   | Test files | all of `ffi/*_test.go` | all of `ffi/*_test.go` |
   | Platforms | x86-64 Linux, Arm64 macOS | All supported Bazel platforms |
-  | Rust optimization | debug profile | `fastbuild` (no optimization, debug assertions on) |
+  | Rust optimization | debug profile | `-c opt` with the FFI's `maxperf` settings |
 
   Both builds skip the replay tests, because neither enables the
   `block-replay` feature and CI does not supply a replay log.
@@ -278,12 +283,6 @@ cover:
   version; Cargo CI uses the current stable compiler. A source archive also
   lacks the Git metadata needed for the optional `git describe` field in new
   database headers. The storage package version is present in both builds.
-- **Release builds.** The published libraries and the Nix build
-  ([`flake.nix`](flake.nix)) use the `maxperf` Cargo profile: `panic = "abort"`,
-  fat LTO, and one codegen unit. Bazel has no matching configuration. With
-  `-c opt`, Bazel optimizes but keeps unwinding panics and does not use LTO.
-  A panic that [`src/lib.rs`](src/lib.rs) catches at the FFI boundary returns
-  an error when unwinding is enabled; with `panic = "abort"`, it stops the process.
 - **Compatibility suites.** The Cargo CI also runs the `ffi/tests`
   compatibility and differential fuzz tests. Bazel does not: these tests import
   AvalancheGo and libevm, which Firewood's Bazel module does not supply. They
@@ -309,6 +308,13 @@ cover:
 
 ### Design Decisions
 
+- **Scope production settings to the FFI.** In `-c opt` builds,
+  [`ffi_profile.bzl`](../ffi_profile.bzl) applies fat link-time optimization,
+  one codegen unit, and `panic = "abort"` to the Rust archive and its Rust
+  dependencies. Setting flags only on the final crate would miss its dependencies;
+  setting them in the consumer's `.bazelrc` would affect unrelated Rust targets.
+  Aborting matches the published library: a panic terminates the process rather
+  than returning an error through the FFI's `catch_unwind` handler.
 - **Third-party crates come from Cargo's build plan, not from the workspace.**
   `crate.from_cargo` resolves features once for the whole workspace, so
   features that `benchmark`, `fwdctl`, or dev-dependencies request would also
@@ -368,8 +374,8 @@ cover:
     changing it or the resolved dependencies, remove `.bazel/Cargo.lock`.
 - **If the FFI gets a platform-specific dependency**, the generator fails;
   extend it to generate `select` branches.
-- **If Bazel builds go to production**, add a configuration that matches
-  `maxperf` (panic strategy and LTO). Compare it with `cargo build-static-ffi`
-  in the same way, and test it.
+- **Before changing optimization settings**, compare C-Chain reexecution
+  against the Cargo `maxperf` library on the same hardware and block range.
+  FFI microbenchmarks alone do not measure node throughput.
 - **If Firewood publishes to the Bazel Central Registry**, consumers can use a
   registry version instead of a source archive override.

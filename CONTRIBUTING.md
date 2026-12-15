@@ -31,8 +31,7 @@ After submitting a PR, we'll run all the tests and verify your code meets our su
 
 `just fmt` applies formatting; the recipes only check it. `prepush-lite` checks
 formatting and TODOs, runs clippy and the tests for one feature profile,
-lints the Markdown and the documentation build, and checks Bazel metadata and
-Rust toolchain settings.
+and lints the Markdown and the documentation build.
 
 CI is authoritative for the full matrix, and a change that touches the FFI,
 workspace dependencies, or a feature that profile does not enable warrants the
