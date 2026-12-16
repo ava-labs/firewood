@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797318876376,
+  "lastUpdate": 1797404401215,
   "repoUrl": "https://github.com/ava-labs/firewood",
   "entries": {
     "C-Chain Reexecution with Firewood": [
@@ -11937,6 +11937,53 @@ window.BENCHMARK_DATA = {
           {
             "name": "BenchmarkReexecuteRange/[40000001,41000000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - block_accept_ms/ggas",
             "value": 5844.178686702564,
+            "unit": "block_accept_ms/ggas"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Neeraj",
+            "username": "Indian-boult",
+            "email": "64060864+Indian-boult@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "2b94618c85dd0f5a74e34fffc96c5f55dfb7e0cd",
+          "message": "fix(db): reject values too large to persist (#2500)\n\nCloses #2493.\n\n## Why this should be merged\n\nNothing limits the size of a value, but a node has to fit in one area\nand the largest area is 16 MiB. A commit that stores a larger value\nreturns `Ok`, then the persist worker fails on that node and stops.\nEvery later commit and `close` return the error, and after a reopen the\ncommitted value is gone.\n\n## How this works\n\n`MAX_VALUE_BYTES` is half the largest area, 8 MiB, as suggested in the\nissue. `check_batch_op` already rejects long keys on both the serial and\nthe parallel path, and it now rejects a `Put` over that limit with\n`api::Error::ValueTooLarge { len, max }`.\n\nThe rest of a node is small next to the 8 MiB that are left. A 1023 byte\nkey on a branch with all 16 children adds 2694 bytes under MerkleDB.\n\nOne thing I noticed while testing, which this PR does not change. A\nvalue can be under the limit and still not fit in a range proof, because\na proof body is capped at 6 MiB. A range that starts and ends at the key\nfails with `BodyTooLarge` above about 6 MiB under MerkleDB, and above\nabout 2 MiB under the Ethereum scheme, where both boundary proofs carry\nthe value too. A `MAX_VALUE_BYTES` of 1 MiB would cover that as well. I\nkept the number from the issue, and I can lower it here if you prefer.\n\n## How this was tested\n\n- a value at the limit is accepted and one byte over is rejected, on\nboth batch paths, for a normal key and for the empty key\n- a value at the limit on a branch with the longest partial path and all\n16 children is still there after a reopen. With the limit set to the\nfull area size this test fails with the `AreaSizeError` from the issue\n- the same limit through `Update` in Go\n\nThe Rust tests run in both hash modes.\n\n## Breaking Changes\n\nBatches with a value over 8 MiB now fail. Values already stored are not\naffected.\n\n- [x] firewood\n- [ ] firewood-storage\n- [x] firewood-ffi (C api)\n- [x] firewood-go (Go api)\n- [x] fwdctl",
+          "timestamp": "2026-12-15T23:25:04Z",
+          "url": "https://github.com/ava-labs/firewood/commit/2b94618c85dd0f5a74e34fffc96c5f55dfb7e0cd"
+        },
+        "date": 1797404400375,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "BenchmarkReexecuteRange/[33000001,33500000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - mgas/s",
+            "value": 172.34704013368278,
+            "unit": "mgas/s"
+          },
+          {
+            "name": "BenchmarkReexecuteRange/[33000001,33500000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - ms/ggas",
+            "value": 5802.246439650717,
+            "unit": "ms/ggas"
+          },
+          {
+            "name": "BenchmarkReexecuteRange/[33000001,33500000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - block_parse_ms/ggas",
+            "value": 66.74935151034013,
+            "unit": "block_parse_ms/ggas"
+          },
+          {
+            "name": "BenchmarkReexecuteRange/[33000001,33500000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - block_verify_ms/ggas",
+            "value": 2.8933828815697007,
+            "unit": "block_verify_ms/ggas"
+          },
+          {
+            "name": "BenchmarkReexecuteRange/[33000001,33500000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - block_accept_ms/ggas",
+            "value": 5730.759080074224,
             "unit": "block_accept_ms/ggas"
           }
         ]
