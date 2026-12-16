@@ -427,7 +427,15 @@ impl<H: HashMode> RevisionManager<H> {
                 // revisions write lock. Nested locking order must remain
                 // consistent (always acquire revisions before `by_hash`) to
                 // avoid deadlocks.
-                self.by_hash.write().remove(hash);
+                let mut by_hash = self.by_hash.write();
+                // A newer revision with the same root hash replaced this one in
+                // `by_hash`, and that entry must stay.
+                if by_hash
+                    .get(hash)
+                    .is_some_and(|revision| Arc::ptr_eq(revision, &oldest))
+                {
+                    by_hash.remove(hash);
+                }
             }
 
             // The warning in the docs for `Arc::try_unwrap` does not apply here
