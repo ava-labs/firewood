@@ -85,8 +85,8 @@ as well as carefully managing the free list during the creation and expiration o
   - It cannot be committed.
   - It differs from a `Proposal` because reconstructed states are not tracked as
     uncommitted branches and do not participate in proposal-parent branching.
-- `Reconstructible` - Either a `Committed` or `Reconstructed` state, which supports
-  building new `Reconstructed` states by applying a `Batch`.
+- `Reconstructible` - A `Committed`, `Proposal`, or `Reconstructed` state, which
+  supports building new `Reconstructed` states by applying a `Batch`.
 
 ## Metrics
 

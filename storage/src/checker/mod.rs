@@ -303,6 +303,12 @@ where
 
         // check that address is aligned
         check_area_aligned(subtrie_root_address, StoredAreaParent::TrieNode(parent))?;
+        let io_error = move |error| {
+            vec![CheckerError::IO {
+                error,
+                parent: StoredAreaParent::TrieNode(parent),
+            }]
+        };
 
         if skip_visited && visited.contains(subtrie_root_address) {
             // A skipped node is checked only against the hash its parent
@@ -320,14 +326,9 @@ where
             // Closing these gaps means recording every visited node's start
             // and depth, which costs far more memory than the range set.
             if hash_check {
-                let (node, _) = self
-                    .read_node_with_num_bytes_from_disk(subtrie_root_address)
-                    .map_err(|e| {
-                        vec![CheckerError::IO {
-                            error: e,
-                            parent: StoredAreaParent::TrieNode(parent),
-                        }]
-                    })?;
+                let node = self
+                    .read_node_uncached(subtrie_root_address)
+                    .map_err(io_error)?;
                 let hash = Self::compute_node_ethhash(&node, &path_prefix, has_peers);
                 if hash != subtrie_root_hash {
                     let mut path = path_prefix;
@@ -345,22 +346,10 @@ where
         }
 
         // read the node from the disk - we avoid cache since we will never visit the same node twice
-        let (area_index, area_size) =
-            self.area_index_and_size(subtrie_root_address)
-                .map_err(|e| {
-                    vec![CheckerError::IO {
-                        error: e,
-                        parent: StoredAreaParent::TrieNode(parent),
-                    }]
-                })?;
-        let (node, node_bytes) = self
-            .read_node_with_num_bytes_from_disk(subtrie_root_address)
-            .map_err(|e| {
-                vec![CheckerError::IO {
-                    error: e,
-                    parent: StoredAreaParent::TrieNode(parent),
-                }]
-            })?;
+        let mut stream = self.area_stream(subtrie_root_address).map_err(io_error)?;
+        let area_index = self.read_area_index(&mut stream).map_err(io_error)?;
+        let area_size = area_index.size();
+        let (node, node_bytes) = self.read_node_from_stream(&mut stream).map_err(io_error)?;
 
         // check if the node fits in the area, equal is not allowed due to 1-byte area size index
         if node_bytes > area_size {

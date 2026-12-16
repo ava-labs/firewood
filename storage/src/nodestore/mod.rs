@@ -424,7 +424,7 @@ impl<K: MutableKind, S: ReadableStorage, H: HashMode> NodeStore<Mutable<K>, S, H
         let arc_wrapped_node = match node.persisted_address() {
             Some(addr) => match self.storage.take_cached_node(addr) {
                 Some(cached) => cached,
-                None => self.read_node_with_num_bytes_from_disk(addr)?.0,
+                None => self.read_node_uncached(addr)?,
             },
             None => node.as_shared_node(self)?,
         };
@@ -484,12 +484,11 @@ where
     NodeStore<T, S, H>: TrieReader,
     Self: Sized,
 {
-    /// Create a mutable reconstruction child from a committed or reconstructed parent.
+    /// Create a mutable reconstruction child from a committed revision, an
+    /// immutable proposal, or a reconstructed parent.
     ///
-    /// This constructor is restricted to [`Committed`] and [`Reconstructed`] nodestores
-    /// via the [`ReconstructionSource`] bound, preventing reconstruction from proposals.
-    /// The caller's `Arc` is used (or its anchor inherited) to pin the committed
-    /// revision against reaping for the lifetime of the resulting view.
+    /// The [`ReconstructionSource`] bound picks the committed revision to pin
+    /// against reaping for the lifetime of the resulting view.
     ///
     /// # Errors
     ///
@@ -583,9 +582,9 @@ impl<T> TrieReader for T where T: NodeReader + RootReader {}
 
 /// Trait for nodestore states that can serve as the source for reconstruction.
 ///
-/// Only [`Committed`] and [`Reconstructed`] implement this trait. Proposals
-/// ([`Arc<ImmutableProposal>`] and [`Mutable<Propose>`]) are excluded because
-/// reconstruction chains should only branch from persisted or already-reconstructed state.
+/// [`Committed`], [`Arc<ImmutableProposal>`] and [`Reconstructed`] implement
+/// this trait. A [`Mutable<Propose>`] does not, because its nodes are not
+/// hashed yet.
 ///
 /// The associated [`committed_anchor`](Self::committed_anchor) method extracts
 /// (or clones) the committed revision that should be pinned by any derived
@@ -603,6 +602,16 @@ pub trait ReconstructionSource<S, H> {
 impl<S: ReadableStorage, H> ReconstructionSource<S, H> for Committed {
     fn committed_anchor(arc: &Arc<NodeStore<Self, S, H>>) -> Arc<NodeStore<Committed, S, H>> {
         Arc::clone(arc)
+    }
+}
+
+/// A proposal pins the committed revision at the bottom of its parent chain.
+/// Reaping stops at the oldest revision something still holds, so that
+/// revision also keeps the revision the proposal commits into, and every node
+/// the proposal shares with either one.
+impl<S: ReadableStorage, H> ReconstructionSource<S, H> for Arc<ImmutableProposal<S, H>> {
+    fn committed_anchor(arc: &Arc<NodeStore<Self, S, H>>) -> Arc<NodeStore<Committed, S, H>> {
+        arc.kind.committed_ancestor()
     }
 }
 
@@ -831,6 +840,18 @@ impl<S, H> ImmutableProposal<S, H> {
         }
     }
 
+    /// Returns the committed revision at the bottom of this proposal's parent
+    /// chain.
+    fn committed_ancestor(&self) -> Arc<CommittedNodeStore<S, H>> {
+        let mut parent = self.parent.lock().clone();
+        loop {
+            match parent {
+                NodeStoreParent::Committed(committed) => return committed,
+                NodeStoreParent::Proposed(proposal) => parent = proposal.parent.lock().clone(),
+            }
+        }
+    }
+
     /// Reparents `self` onto `committed` when its parent is `committing`, a
     /// proposal that just committed. `committed` is the revision `committing`
     /// now lives in.
@@ -868,8 +889,8 @@ impl<S, H> ImmutableProposal<S, H> {
 ///
 /// # Reconstruction lifecycle
 ///
-/// 1. Create a [`Mutable<Recon>`] from a [Committed] or [`Reconstructed`] parent
-///    using [`NodeStore::reconstruction_child`].
+/// 1. Create a [`Mutable<Recon>`] from a [Committed], [`Arc<ImmutableProposal>`] or
+///    [`Reconstructed`] parent using [`NodeStore::reconstruction_child`].
 /// 2. Apply batch operations to the mutable reconstruction via `Merkle` insert/remove.
 /// 3. Convert to [`Reconstructed`] via [`From`]. The resulting view supports reads and lazy hashing.
 /// 4. Chain further reconstructions: convert back to [`Mutable<Recon>`] via [`From`] and repeat.
@@ -1396,26 +1417,30 @@ fn area_index_and_size<S: ReadableStorage>(
     storage: &S,
     addr: LinearAddress,
 ) -> Result<(AreaIndex, u64), FileIoError> {
-    let mut area_stream = storage.stream_from(addr.get())?;
+    let index = read_area_index(storage, &mut storage.stream_from(addr.get())?)?;
+    Ok((index, index.size()))
+}
 
-    let index: AreaIndex = AreaIndex::new(area_stream.read_byte().map_err(|e| {
+/// Reads the area size index from `stream`, positioned at the start of an area.
+fn read_area_index<S: ReadableStorage>(
+    storage: &S,
+    stream: &mut impl OffsetReader,
+) -> Result<AreaIndex, FileIoError> {
+    let addr = stream.offset();
+    AreaIndex::new(stream.read_byte().map_err(|e| {
         storage.file_io_error(
             Error::new(ErrorKind::InvalidData, e),
-            addr.get(),
-            Some("area_index_and_size".to_owned()),
+            addr,
+            Some("read_area_index".to_owned()),
         )
     })?)
     .ok_or_else(|| {
         storage.file_io_error(
             Error::new(ErrorKind::InvalidData, "invalid area index"),
-            addr.get(),
-            Some("area_index_and_size".to_owned()),
+            addr,
+            Some("read_area_index".to_owned()),
         )
-    })?;
-
-    let size = index.size();
-
-    Ok((index, size))
+    })
 }
 
 impl<T, S: ReadableStorage, H: HashMode> NodeStore<T, S, H> {
@@ -1434,7 +1459,7 @@ impl<T, S: ReadableStorage, H: HashMode> NodeStore<T, S, H> {
             return Ok(node);
         }
 
-        let (node, _) = self.read_node_with_num_bytes_from_disk(addr)?;
+        let node = self.read_node_uncached(addr)?;
 
         match self.storage.cache_read_strategy() {
             CacheReadStrategy::All => {
@@ -1451,50 +1476,61 @@ impl<T, S: ReadableStorage, H: HashMode> NodeStore<T, S, H> {
         Ok(node)
     }
 
-    pub(crate) fn read_node_with_num_bytes_from_disk(
+    /// Reads the node at `addr` without the cache.
+    pub(crate) fn read_node_uncached(
         &self,
         addr: LinearAddress,
-    ) -> Result<(SharedNode, u64), FileIoError> {
+    ) -> Result<SharedNode, FileIoError> {
         debug_assert!(addr.is_aligned());
-
-        // saturating because there is no way we can be reading at u64::MAX
-        // and this will fail very soon afterwards
-        let actual_addr = addr.get().saturating_add(1); // skip the length byte
-
-        let _span = fastrace::local::LocalSpan::enter_with_local_parent("read_and_deserialize");
-
-        let mut area_stream = self.storage.stream_from(actual_addr)?;
-        let offset_before = area_stream.offset();
-        let node: SharedNode = Node::from_reader::<H>(&mut area_stream)
-            .map_err(|e| {
-                self.storage
-                    .file_io_error(e, actual_addr, Some("read_node_from_disk".to_owned()))
-            })?
-            .into();
-        let length = area_stream
-            .offset()
-            .checked_sub(offset_before)
-            .ok_or_else(|| {
-                self.storage.file_io_error(
-                    Error::other("Reader offset went backwards"),
-                    actual_addr,
-                    Some("read_node_with_num_bytes_from_disk".to_owned()),
-                )
-            })?;
-        Ok((node, length.saturating_add(1))) // add 1 for the area size index byte
+        // Skip the area size index, which this path doesn't need.
+        let mut stream = self.storage.stream_from(addr.get().saturating_add(1))?;
+        Ok(self.read_node_from_stream(&mut stream)?.0)
     }
 
-    /// Returns (index, `area_size`) for the stored area at `addr`.
-    /// `index` is the index of `area_size` in the array of valid block sizes.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`FileIoError`] if the area cannot be read.
-    pub fn area_index_and_size(
+    /// Opens a stream at the start of the area at `addr`.
+    pub(crate) fn area_stream(
         &self,
         addr: LinearAddress,
-    ) -> Result<(AreaIndex, u64), FileIoError> {
-        area_index_and_size(self.storage.as_ref(), addr)
+    ) -> Result<impl OffsetReader, FileIoError> {
+        debug_assert!(addr.is_aligned());
+        self.storage.stream_from(addr.get())
+    }
+
+    /// Reads the area size index from `stream`, positioned at the start of an
+    /// area.
+    pub(crate) fn read_area_index(
+        &self,
+        stream: &mut impl OffsetReader,
+    ) -> Result<AreaIndex, FileIoError> {
+        read_area_index(self.storage.as_ref(), stream)
+    }
+
+    /// Reads a node from `stream`, positioned just after the area size index.
+    /// Returns the node and its length counting the index byte.
+    pub(crate) fn read_node_from_stream(
+        &self,
+        stream: &mut impl OffsetReader,
+    ) -> Result<(SharedNode, u64), FileIoError> {
+        let _span = fastrace::local::LocalSpan::enter_with_local_parent("read_and_deserialize");
+
+        let offset_before = stream.offset();
+        let node: SharedNode = Node::from_reader::<H>(stream)
+            .map_err(|e| {
+                self.storage.file_io_error(
+                    e,
+                    offset_before,
+                    Some("read_node_from_stream".to_owned()),
+                )
+            })?
+            .into();
+        let length = stream.offset().checked_sub(offset_before).ok_or_else(|| {
+            self.storage.file_io_error(
+                Error::other("Reader offset went backwards"),
+                offset_before,
+                Some("read_node_from_stream".to_owned()),
+            )
+        })?;
+        Ok((node, length.saturating_add(1))) // add 1 for the area size index byte
     }
 }
 
