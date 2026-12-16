@@ -31,6 +31,7 @@ IP -->|"Proposal::commit"| C2("New Committed")
 IP -->|"Proposal::propose"| MP
 
 committed -->|"reconstruct"| MR("Mutable< Recon >")
+IP -->|"reconstruct"| MR
 R -->|"reconstruct"| MR
 MR --> R("Reconstructed")
 
@@ -40,8 +41,9 @@ linkStyle 2 stroke:red
 linkStyle 3 stroke:red
 linkStyle 4 stroke:blue
 linkStyle 5 stroke:blue
-linkStyle 6 stroke:red
+linkStyle 6 stroke:blue
 linkStyle 7 stroke:red
+linkStyle 8 stroke:red
 
 style E color:#FFFFFF, fill:#AA00FF, stroke:#AA00FF
 style MP fill:#E8F5E9
