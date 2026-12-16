@@ -209,6 +209,8 @@ impl<H: HashMode> PersistWorker<H> {
         if let Some(handle) = self.handle.lock().take()
             && let Err(payload) = handle.join()
         {
+            // Only the first caller can join. Later callers still need to see the failure.
+            self.shared.error.get_or_init(|| PersistError::Shutdown);
             resume_unwind(payload);
         }
     }
@@ -588,5 +590,83 @@ fn save_to_root_store<H: HashMode>(
 impl<H: HashMode> SharedState<H> {
     fn wait_all_released(&self) {
         self.channel.wait_all_released();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroUsize;
+    use std::panic::AssertUnwindSafe;
+    use std::panic::catch_unwind;
+
+    use firewood_storage::CacheReadStrategy;
+    use firewood_storage::DeletedNodeTracking;
+    use firewood_storage::MerkleDbHash;
+
+    use super::*;
+
+    #[test]
+    fn worker_panic_remains_observable_after_join() {
+        #[derive(Debug)]
+        struct TestPanic;
+
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Arc::new(
+            FileBacked::new(
+                dir.path().join("test.db"),
+                NonZeroUsize::MIN,
+                NonZeroUsize::MIN,
+                false,
+                true,
+                CacheReadStrategy::WritesOnly,
+            )
+            .unwrap(),
+        );
+        let new_nodestore =
+            || NodeStore::new_empty_committed(storage.clone(), DeletedNodeTracking::Enabled);
+        let revision = Arc::new(new_nodestore());
+        let shared = Arc::new(SharedState::<MerkleDbHash> {
+            error: OnceLock::new(),
+            header: Mutex::new(NodeStoreHeader::new(MerkleDbHash::ALGORITHM)),
+            root_store: None,
+            persist_on_shutdown: OnceLock::new(),
+            channel: PersistChannel::new(NonZeroU64::MIN, 0),
+        });
+        let persist_loop = PersistLoop {
+            shared: shared.clone(),
+        };
+
+        let handle = thread::spawn(move || {
+            // Capture the loop so its destructor closes the channel during unwinding.
+            let _guard = persist_loop;
+            std::panic::panic_any(TestPanic);
+        });
+        let worker = PersistWorker {
+            handle: Mutex::new(Some(handle)),
+            shared,
+        };
+
+        // With no work queued, pop waits for the panic to close the channel.
+        // Joining here would consume the panic that submit_revision should propagate.
+        assert!(matches!(
+            worker.shared.channel.pop(),
+            Err(PersistError::Shutdown)
+        ));
+        let panic = catch_unwind(AssertUnwindSafe(|| {
+            worker.submit_revision(revision.clone(), Vec::new())
+        }))
+        .unwrap_err();
+        assert!(panic.is::<TestPanic>());
+        assert!(matches!(worker.check_error(), Err(PersistError::Shutdown)));
+
+        // No additional work should be possible on the database.
+        assert!(matches!(
+            worker.submit_revision(revision.clone(), vec![new_nodestore()]),
+            Err(PersistError::Shutdown)
+        ));
+        assert!(matches!(
+            worker.close(revision),
+            Err(PersistError::Shutdown)
+        ));
     }
 }
