@@ -5,7 +5,6 @@ use std::fmt::Debug;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-use firewood_storage::AreaIndex;
 use firewood_storage::FileIoError;
 use firewood_storage::HashMode;
 use firewood_storage::NodeHashAlgorithm;
@@ -70,11 +69,13 @@ pub const MAX_KEY_BYTES: usize = 1024;
 
 /// The longest value firewood accepts, in bytes.
 ///
-/// A node is stored in one area, so a value can only be persisted if its whole
-/// node fits in the largest area. Everything else in a node, its partial path
-/// and its children, takes a few KiB at most. Half the largest area leaves far
-/// more room than that.
-pub const MAX_VALUE_BYTES: usize = (AreaIndex::MAX_AREA_SIZE / 2) as usize;
+/// A value has to fit in a proof so that a peer can sync it.
+/// [`PROOF_GENERATION_BUDGET`] leaves 1 MiB for the two boundary proofs, and
+/// under the Ethereum hash scheme each of them carries the value of every node
+/// on its path. An account and a storage slot under it make that four values,
+/// which take half of the 1 MiB at this limit. The limit is also far below the
+/// largest area, so every accepted value can be persisted.
+pub const MAX_VALUE_BYTES: usize = 128 * 1024;
 
 /// Byte budget for the items in a generated range or change proof, counted as
 /// the proof body encodes them. Generation stops before the item that would

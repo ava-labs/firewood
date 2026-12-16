@@ -2153,7 +2153,7 @@ func TestUpdateEnforcesValueLengthLimit(t *testing.T) {
 	r := require.New(t)
 	db := newTestDatabase(t)
 
-	const limit = 8 << 20
+	const limit = 128 << 10
 	atLimit := make([]byte, limit)
 	_, err := db.Update([]BatchOp{Put([]byte("k"), atLimit)})
 	r.NoError(err)
@@ -2162,5 +2162,5 @@ func TestUpdateEnforcesValueLengthLimit(t *testing.T) {
 	r.Len(got, limit)
 
 	_, err = db.Update([]BatchOp{Put([]byte("k"), make([]byte, limit+1))})
-	r.ErrorContains(err, "value of 8388609 bytes exceeds the supported maximum of 8388608 bytes")
+	r.ErrorContains(err, "value of 131073 bytes exceeds the supported maximum of 131072 bytes")
 }

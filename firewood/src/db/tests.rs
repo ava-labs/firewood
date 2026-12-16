@@ -222,6 +222,45 @@ mod value_length {
             "the value did not survive the reopen"
         );
     }
+
+    /// Range and change proofs over values at the limit serialize at every page
+    /// of a walk over the whole trie. Half of the keys sit below another key, the
+    /// way a storage slot sits below its account, so a boundary proof can carry
+    /// two values under the Ethereum hash scheme.
+    #[hash_mode]
+    #[test]
+    fn values_at_the_limit_fit_in_proofs<H: HashMode>() {
+        let db = TestDb::<H>::new();
+        db.propose(vec![put(b"", 1)]).unwrap().commit().unwrap();
+        let before = db.root_hash().unwrap();
+
+        let keys: Vec<Vec<u8>> = (0..50u8).flat_map(|i| [vec![i; 8], vec![i; 16]]).collect();
+        let batch: Vec<Op> = keys.iter().map(|key| put(key, MAX_VALUE_BYTES)).collect();
+        db.propose(batch).unwrap().commit().unwrap();
+        let after = db.root_hash().unwrap();
+        let view = db.revision(after.clone()).unwrap();
+
+        let mut start = Vec::new();
+        for page in 0.. {
+            let range = view
+                .range_proof(Some(&start), None::<&Vec<u8>>, None)
+                .unwrap();
+            range
+                .write_to_vec(&mut Vec::new())
+                .unwrap_or_else(|err| panic!("range proof page {page}: {err}"));
+            db.change_proof(before.clone(), after.clone(), Some(&start), None, None)
+                .unwrap()
+                .write_to_vec(&mut Vec::new())
+                .unwrap_or_else(|err| panic!("change proof page {page}: {err}"));
+
+            let (last, _) = range.key_values().last().expect("keys remain");
+            if keys.last().is_some_and(|key| **key == **last) {
+                assert!(page > 0, "the values must not fit in one proof");
+                break;
+            }
+            start = [last.as_ref(), &[0]].concat();
+        }
+    }
 }
 
 mod account_depth_inline_storage {

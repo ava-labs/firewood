@@ -23,7 +23,7 @@ type BatchOp struct {
 // Put creates a BatchOp that inserts or updates a key with a value.
 // The value may be empty (zero-length) to store an empty value, except under
 // [EthereumNodeHashing], which rejects the whole batch. A value longer than
-// 8 MiB also rejects the whole batch.
+// 128 KiB also rejects the whole batch.
 func Put(key, value []byte) BatchOp {
 	return BatchOp{
 		tag:   C.BatchOp_Put,
