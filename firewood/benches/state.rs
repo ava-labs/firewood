@@ -18,8 +18,18 @@
 //!   applied serially or always in parallel, for a sweep over batch sizes.
 //!
 //! The Prometheus collector is installed by default because production
-//! callers install it and metric recording sits on the hot paths. Set
+//! callers install it and metric recording sits on the hot paths. A background
+//! thread drains it every [`METRICS_UPKEEP`], standing in for the scrapes that
+//! drain it in production. The histogram bucket configuration from
+//! `firewood::registry::register_all` is left out on purpose: it shapes how
+//! drained samples are rendered, not what recording one costs. Set
 //! `FIREWOOD_BENCH_METRICS=0` to run without a recorder.
+//!
+//! Every benchmark draws its keys and blocks from its own generator, seeded
+//! from the benchmark's name, so two runs sample the same inputs however many
+//! iterations Criterion picks for the benchmarks before it. The commit
+//! benchmarks still grow the database by a number of blocks that depends on
+//! their iteration counts.
 //!
 //! The state size and block size can be changed with `FIREWOOD_BENCH_ACCOUNTS`,
 //! `FIREWOOD_BENCH_SLOTS`, and `FIREWOOD_BENCH_BLOCK_OPS`.
@@ -52,6 +62,7 @@ use firewood::db::UseParallel;
 use firewood::manager::CacheReadStrategy;
 use firewood::manager::RevisionManagerConfig;
 use firewood_storage::SeededRng;
+use firewood_storage::rlp_encode_account;
 
 /// Keys read per iteration of a read benchmark, per thread.
 const READS: usize = 1024;
@@ -75,6 +86,13 @@ const BACKGROUND_BLOCKS: usize = 256;
 /// Proposals a propose benchmark makes between releases; see
 /// [`Run::releasing`].
 const RELEASE_EVERY: usize = 64;
+
+/// Interval between drains of the Prometheus collector, in place of a scrape.
+const METRICS_UPKEEP: Duration = Duration::from_secs(10);
+
+/// Seed for the populated state and, mixed with a benchmark's name, for that
+/// benchmark's samples.
+const SEED: u64 = 1234;
 
 /// Node cache budget for the `cold` configuration. Reads are never cached, so
 /// this only holds what a commit writes.
@@ -114,39 +132,32 @@ struct State {
     slots: Vec<[u8; 64]>,
 }
 
-fn random_array<const N: usize>(rng: &SeededRng) -> [u8; N] {
-    let mut out = [0u8; N];
-    rng.fill_bytes(&mut out);
-    out
+/// Returns a generator for the benchmark `name`, seeded from [`SEED`] and an
+/// FNV-1a hash of the name.
+fn bench_rng(name: &str) -> SeededRng {
+    let hash = name.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    SeededRng::new(SEED ^ hash)
 }
 
 fn account_value(rng: &SeededRng) -> Box<[u8]> {
-    let nonce = rng.random_range(1u64..1_000).to_be_bytes();
-    let balance = rng.random::<u64>().to_be_bytes();
-    let mut s = rlp::RlpStream::new_list(4);
-    s.append(&trim_leading_zeros(&nonce));
-    s.append(&trim_leading_zeros(&balance));
+    let nonce = rng.random_range(1u64..1_000);
+    let balance = rng.random::<u64>();
     // The storage root is replaced during hashing in Ethereum mode.
-    s.append(&[0u8; 32].as_slice());
-    s.append(&random_array::<32>(rng).as_slice());
-    s.out().to_vec().into_boxed_slice()
+    rlp_encode_account(nonce, balance, &[0u8; 32], &rng.random())
 }
 
 /// Returns an RLP-encoded storage value of 1 to 32 bytes, as Ethereum clients
 /// store slot values.
 fn slot_value(rng: &SeededRng) -> Box<[u8]> {
     let len = rng.random_range(1usize..=32);
-    let mut raw = random_array::<32>(rng);
+    let mut raw = rng.random::<[u8; 32]>();
     if let Some(first) = raw.first_mut() {
         *first |= 1;
     }
     let bytes = raw.get(..len).expect("len is at most 32");
     rlp::encode(&bytes).to_vec().into_boxed_slice()
-}
-
-fn trim_leading_zeros(bytes: &[u8]) -> &[u8] {
-    let start = bytes.iter().position(|&b| b != 0).unwrap_or(bytes.len());
-    bytes.get(start..).unwrap_or_default()
 }
 
 fn storage_key(account: &[u8; 32], slot: &[u8; 32]) -> [u8; 64] {
@@ -166,14 +177,14 @@ fn put(key: &[u8], value: Box<[u8]>) -> BatchOp<Box<[u8]>, Box<[u8]>> {
 
 impl State {
     fn generate(params: &Params, rng: &SeededRng) -> Self {
-        let accounts: Vec<[u8; 32]> = (0..params.accounts).map(|_| random_array(rng)).collect();
+        let accounts: Vec<[u8; 32]> = (0..params.accounts).map(|_| rng.random()).collect();
         let contracts = (params.accounts / CONTRACT_FRACTION).max(1);
         let slots = (0..params.slots)
             .map(|_| {
                 let owner = accounts
                     .get(rng.random_range(0..contracts))
                     .expect("contracts is at most accounts");
-                storage_key(owner, &random_array(rng))
+                storage_key(owner, &rng.random())
             })
             .collect();
         Self {
@@ -238,10 +249,10 @@ impl State {
                         .accounts
                         .get(rng.random_range(0..self.contracts))
                         .expect("contracts is at most accounts");
-                    put(&storage_key(owner, &random_array(rng)), slot_value(rng))
+                    put(&storage_key(owner, &rng.random()), slot_value(rng))
                 }
                 75..95 => put(pick(&self.accounts, rng), account_value(rng)),
-                _ => put(&random_array::<32>(rng), account_value(rng)),
+                _ => put(&rng.random::<[u8; 32]>(), account_value(rng)),
             })
             .collect()
     }
@@ -327,6 +338,7 @@ fn bench_reads(
 /// iteration is one pass by every thread.
 fn bench_concurrent_reads(
     group: &mut BenchmarkGroup<'_, WallTime>,
+    name: &str,
     view: &api::ArcDynDbView,
     keys: &[Vec<Box<[u8]>>],
 ) {
@@ -334,7 +346,7 @@ fn bench_concurrent_reads(
     group.throughput(Throughput::Elements(
         keys.iter().map(Vec::len).sum::<usize>() as u64,
     ));
-    group.bench_function(format!("read/revision/hot/mixed/threads_{threads}"), |b| {
+    group.bench_function(name, |b| {
         b.iter_custom(|iters| {
             let start = Barrier::new(threads.saturating_add(1));
             std::thread::scope(|s| {
@@ -363,7 +375,6 @@ fn bench_concurrent_reads(
 struct Run<'a> {
     db: &'a dyn DynDb,
     state: &'a State,
-    rng: &'a SeededRng,
     block_ops: usize,
     config: Config,
 }
@@ -374,8 +385,10 @@ impl Run<'_> {
     ///
     /// The database keeps every proposal it hands out until a commit drops
     /// the ones no caller still holds, so a benchmark that only proposes
-    /// would otherwise keep all of them. An empty proposal leaves the root
-    /// unchanged, so its commit adds no revision and persists nothing.
+    /// would otherwise keep all of them; see
+    /// <https://github.com/ava-labs/firewood/issues/2504>. An empty proposal
+    /// leaves the root unchanged, so its commit adds no revision and persists
+    /// nothing.
     fn releasing<T>(&self, mut setup: impl FnMut() -> T) -> impl FnMut() -> T {
         let mut calls = 0usize;
         move || {
@@ -401,39 +414,35 @@ impl Run<'_> {
 
     fn revision_reads(&self, group: &mut BenchmarkGroup<'_, WallTime>, view: &dyn api::DynDbView) {
         let cache = self.config.name();
-        let accounts = self.state.sample_accounts(self.rng, READS);
-        bench_reads(
-            group,
-            &format!("read/revision/{cache}/account"),
-            view,
-            &accounts,
-        );
-        let slots = self.state.sample_slots(self.rng, READS);
-        bench_reads(
-            group,
-            &format!("read/revision/{cache}/storage"),
-            view,
-            &slots,
-        );
+        let name = format!("read/revision/{cache}/account");
+        let accounts = self.state.sample_accounts(&bench_rng(&name), READS);
+        bench_reads(group, &name, view, &accounts);
+        let name = format!("read/revision/{cache}/storage");
+        let slots = self.state.sample_slots(&bench_rng(&name), READS);
+        bench_reads(group, &name, view, &slots);
     }
 
     fn concurrent_reads(&self, group: &mut BenchmarkGroup<'_, WallTime>, view: &api::ArcDynDbView) {
         for threads in [1, 4, 8] {
+            let name = format!("read/revision/hot/mixed/threads_{threads}");
+            let rng = bench_rng(&name);
             let keys: Vec<_> = (0..threads)
-                .map(|_| self.state.sample_mixed(self.rng, READS))
+                .map(|_| self.state.sample_mixed(&rng, READS))
                 .collect();
-            bench_concurrent_reads(group, view, &keys);
+            bench_concurrent_reads(group, &name, view, &keys);
         }
     }
 
     fn proposal_reads(&self, group: &mut BenchmarkGroup<'_, WallTime>) {
-        let proposal = self.db.propose(self.block()).expect("propose");
-        let mixed = self.state.sample_mixed(self.rng, READS);
-        bench_reads(group, "read/proposal/hot/mixed", &*proposal.view(), &mixed);
+        let name = "read/proposal/hot/mixed";
+        let rng = bench_rng(name);
+        let proposal = self.db.propose(self.block(&rng)).expect("propose");
+        let mixed = self.state.sample_mixed(&rng, READS);
+        bench_reads(group, name, &*proposal.view(), &mixed);
     }
 
-    fn block(&self) -> api::OwnedBatch {
-        self.state.block(self.rng, self.block_ops)
+    fn block(&self, rng: &SeededRng) -> api::OwnedBatch {
+        self.state.block(rng, self.block_ops)
     }
 
     /// Proposes batches of several sizes, to compare serial and parallel
@@ -441,9 +450,11 @@ impl Run<'_> {
     fn propose_sweep(&self, group: &mut BenchmarkGroup<'_, WallTime>) {
         for ops in SWEEP_OPS {
             group.throughput(Throughput::Elements(ops as u64));
-            group.bench_function(format!("propose/{}/ops_{ops}", self.config.name()), |b| {
+            let name = format!("propose/{}/ops_{ops}", self.config.name());
+            let rng = bench_rng(&name);
+            group.bench_function(&name, |b| {
                 b.iter_batched(
-                    self.releasing(|| self.state.block(self.rng, ops)),
+                    self.releasing(|| self.state.block(&rng, ops)),
                     |batch| self.db.propose(batch).expect("propose"),
                     BatchSize::SmallInput,
                 );
@@ -451,9 +462,10 @@ impl Run<'_> {
         }
     }
 
-    /// Runs `measure` while another thread commits blocks back to back.
-    fn with_background_commits(&self, measure: impl FnOnce()) {
-        let blocks: Vec<_> = (0..BACKGROUND_BLOCKS).map(|_| self.block()).collect();
+    /// Runs `measure` while another thread commits blocks drawn from `rng`
+    /// back to back.
+    fn with_background_commits(&self, rng: &SeededRng, measure: impl FnOnce()) {
+        let blocks: Vec<_> = (0..BACKGROUND_BLOCKS).map(|_| self.block(rng)).collect();
         let db = self.db;
         let stop = AtomicBool::new(false);
         std::thread::scope(|s| {
@@ -468,8 +480,10 @@ impl Run<'_> {
                         .expect("commit");
                 }
             });
+            // The scope joins the committing thread even when `measure`
+            // panics, so the flag is set on unwind too.
+            let _stop = SetOnDrop(&stop);
             measure();
-            stop.store(true, Ordering::Relaxed);
         });
     }
 
@@ -477,17 +491,21 @@ impl Run<'_> {
     /// the latest revision, as a caller does once per block, and the reads
     /// against it.
     fn reads_during_commit(&self, group: &mut BenchmarkGroup<'_, WallTime>) {
-        let keys = self.state.sample_mixed(self.rng, READS);
         let db = self.db;
 
+        let name = "latest_revision/hot/during_commit";
+        let rng = bench_rng(name);
         group.throughput(Throughput::Elements(1));
-        group.bench_function("latest_revision/hot/during_commit", |b| {
-            self.with_background_commits(|| b.iter(|| latest_view(db)));
+        group.bench_function(name, |b| {
+            self.with_background_commits(&rng, || b.iter(|| latest_view(db)));
         });
 
+        let name = "read/revision/hot/mixed/during_commit";
+        let rng = bench_rng(name);
+        let keys = self.state.sample_mixed(&rng, READS);
         group.throughput(Throughput::Elements(READS as u64));
-        group.bench_function("read/revision/hot/mixed/during_commit", |b| {
-            self.with_background_commits(|| {
+        group.bench_function(name, |b| {
+            self.with_background_commits(&rng, || {
                 b.iter_custom(|iters| {
                     let mut total = Duration::ZERO;
                     for _ in 0..iters {
@@ -506,9 +524,11 @@ impl Run<'_> {
 
     fn propose(&self, group: &mut BenchmarkGroup<'_, WallTime>) {
         group.throughput(Throughput::Elements(self.block_ops as u64));
-        group.bench_function(format!("propose/{}", self.config.name()), |b| {
+        let name = format!("propose/{}", self.config.name());
+        let rng = bench_rng(&name);
+        group.bench_function(&name, |b| {
             b.iter_batched(
-                self.releasing(|| self.block()),
+                self.releasing(|| self.block(&rng)),
                 |batch| self.db.propose(batch).expect("propose"),
                 BatchSize::SmallInput,
             );
@@ -519,12 +539,14 @@ impl Run<'_> {
     /// unaccepted parent does.
     fn propose_on_proposal(&self, group: &mut BenchmarkGroup<'_, WallTime>) {
         group.throughput(Throughput::Elements(self.block_ops as u64));
-        group.bench_function("propose/on_proposal/hot", |b| {
+        let name = "propose/on_proposal/hot";
+        let rng = bench_rng(name);
+        group.bench_function(name, |b| {
             b.iter_batched(
                 self.releasing(|| {
                     (
-                        self.db.propose(self.block()).expect("propose"),
-                        self.block(),
+                        self.db.propose(self.block(&rng)).expect("propose"),
+                        self.block(&rng),
                     )
                 }),
                 |(parent, batch)| {
@@ -540,11 +562,13 @@ impl Run<'_> {
     /// the previous block to persist.
     fn commit(&self, group: &mut BenchmarkGroup<'_, WallTime>) {
         group.throughput(Throughput::Elements(self.block_ops as u64));
-        group.bench_function("commit/hot", |b| {
+        let name = "commit/hot";
+        let rng = bench_rng(name);
+        group.bench_function(name, |b| {
             b.iter_custom(|iters| {
                 let mut total = Duration::ZERO;
                 for _ in 0..iters {
-                    let batch = self.block();
+                    let batch = self.block(&rng);
                     let began = Instant::now();
                     self.db
                         .propose(batch)
@@ -559,16 +583,26 @@ impl Run<'_> {
     }
 }
 
+/// Sets the flag when dropped.
+struct SetOnDrop<'a>(&'a AtomicBool);
+
+impl Drop for SetOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 fn bench_state(criterion: &mut Criterion) {
-    if metrics_enabled() {
+    let _upkeep = metrics_enabled().then(|| {
         metrics_collector_prometheus::PrometheusCollectorBuilder::new()
             .install()
-            .expect("install the Prometheus collector");
-    }
+            .expect("install the Prometheus collector")
+            .spawn_upkeep(METRICS_UPKEEP)
+    });
     let params = Params::from_env();
 
     for algorithm in [NodeHashAlgorithm::MerkleDB, NodeHashAlgorithm::Ethereum] {
-        let rng = SeededRng::from_option(Some(1234));
+        let rng = SeededRng::new(SEED);
         let state = State::generate(&params, &rng);
         let tmp = tempfile::tempdir().expect("create temp dir");
         let db = open_db(tmp.path(), algorithm, Config::Cold);
@@ -583,7 +617,6 @@ fn bench_state(criterion: &mut Criterion) {
             let run = Run {
                 db: &*db,
                 state: &state,
-                rng: &rng,
                 block_ops: params.block_ops,
                 config,
             };

@@ -249,3 +249,23 @@ impl TestRecorder {
             .map(|(_, _, _, v)| v)
     }
 }
+
+/// Returns the RLP encoding of an Ethereum account value:
+/// `[nonce, balance, storageRoot, codeHash]`.
+///
+/// The reference `rlp` crate does the encoding, not this crate's encoder, so
+/// the result is independent of the code under test.
+#[must_use]
+pub fn rlp_encode_account(
+    nonce: u64,
+    balance: u64,
+    storage_root: &[u8; 32],
+    code_hash: &[u8; 32],
+) -> Box<[u8]> {
+    let mut stream = ::rlp::RlpStream::new_list(4);
+    stream.append(&nonce);
+    stream.append(&balance);
+    stream.append(&storage_root.as_slice());
+    stream.append(&code_hash.as_slice());
+    stream.out().to_vec().into_boxed_slice()
+}
