@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 use std::collections::VecDeque;
+use std::collections::hash_map::Entry;
 use std::io;
 use std::mem::DropGuard;
 use std::num::NonZero;
@@ -427,14 +428,12 @@ impl<H: HashMode> RevisionManager<H> {
                 // revisions write lock. Nested locking order must remain
                 // consistent (always acquire revisions before `by_hash`) to
                 // avoid deadlocks.
-                let mut by_hash = self.by_hash.write();
                 // A newer revision with the same root hash replaced this one in
                 // `by_hash`, and that entry must stay.
-                if by_hash
-                    .get(hash)
-                    .is_some_and(|revision| Arc::ptr_eq(revision, &oldest))
+                if let Entry::Occupied(entry) = self.by_hash.write().entry(hash.clone())
+                    && Arc::ptr_eq(entry.get(), &oldest)
                 {
-                    by_hash.remove(hash);
+                    entry.remove();
                 }
             }
 
