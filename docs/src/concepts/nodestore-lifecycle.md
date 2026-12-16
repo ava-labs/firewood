@@ -23,7 +23,7 @@ subgraph committed["Committed Revisions"]
   O("Oldest Committed")
 end
 
-O -->|"PersistWorker::reap"| E(("Expired"))
+O -->|"PersistWorker::submit_revision"| E(("Expired"))
 
 L -->|"Db::propose"| MP("Mutable< Propose >")
 MP --> IP("Arc< ImmutableProposal >")

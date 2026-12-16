@@ -29,6 +29,7 @@ use firewood::api::DynDb;
 use firewood::db::BatchOp;
 use firewood_metrics::firewood_histogram;
 use firewood_storage::InvalidTrieHashLength;
+use firewood_storage::TrieHash;
 
 pub mod registry;
 use serde::Deserialize;
@@ -179,6 +180,17 @@ pub enum ReplayError {
     /// The log referenced a proposal ID that was not created or already consumed.
     #[error("unknown proposal ID {}", .0.0)]
     UnknownProposal(ProposalId),
+
+    /// The database root after a commit differs from the root recorded in the log.
+    #[error(
+        "root hash mismatch after commit: log recorded {recorded:?}, database computed {computed:?}"
+    )]
+    RootHashMismatch {
+        /// The root hash recorded in the log.
+        recorded: Option<TrieHash>,
+        /// The root hash computed by the database.
+        computed: Option<TrieHash>,
+    },
 }
 
 /// Type-erased proposal handle used while replaying proposal chains.
@@ -283,7 +295,16 @@ fn apply_operation<'db>(
             proposal.commit()?;
             firewood_histogram!(cheap: COMMIT_DURATION_SECONDS)
                 .record(start.elapsed().as_secs_f64());
-            Ok(returned_hash)
+            let recorded = returned_hash
+                .as_deref()
+                .map(TrieHash::try_from)
+                .transpose()?;
+            let computed = db.root_hash();
+            if computed == recorded {
+                Ok(returned_hash)
+            } else {
+                Err(ReplayError::RootHashMismatch { recorded, computed })
+            }
         }
     }
 }
@@ -401,6 +422,18 @@ mod tests {
         (tmpdir, db)
     }
 
+    /// Root hash after committing each batch in order on a scratch database.
+    fn root_after(algorithm: NodeHashAlgorithm, batches: &[&[KeyValueOp]]) -> Box<[u8]> {
+        let (_tmpdir, db) = create_test_db(algorithm);
+        for pairs in batches {
+            db.propose(into_batch_ops(pairs.to_vec()))
+                .expect("propose")
+                .commit()
+                .expect("commit");
+        }
+        db.root_hash().expect("non-empty").as_ref().into()
+    }
+
     fn serialize_log(log: &ReplayLog) -> Vec<u8> {
         let bytes = rmp_serde::to_vec(log).expect("serialize");
         let len: u64 = bytes.len().try_into().expect("fits");
@@ -448,6 +481,7 @@ mod tests {
             })
             .collect();
 
+        let expected = root_after(H::ALGORITHM, &[&pairs]);
         let ops = vec![
             DbOperation::ProposeOnDB(ProposeOnDB {
                 pairs,
@@ -455,14 +489,15 @@ mod tests {
             }),
             DbOperation::Commit(Commit {
                 proposal_id: ProposalId(1),
-                returned_hash: None,
+                returned_hash: Some(expected.clone()),
             }),
         ];
 
         let log = ReplayLog::new(ops);
         let buf = serialize_log(&log);
 
-        replay_from_reader(Cursor::new(buf), db.as_ref(), None).expect("replay");
+        let result = replay_from_reader(Cursor::new(buf), db.as_ref(), None).expect("replay");
+        assert_eq!(result, Some(expected));
 
         let root = db.root_hash().expect("non-empty");
         let view = db.revision(root).expect("revision");
@@ -478,29 +513,34 @@ mod tests {
     fn replay_chained_proposals<H: HashMode>() {
         let (_tmpdir, db) = create_test_db(H::ALGORITHM);
 
+        let first = vec![KeyValueOp {
+            key: vec![1].into_boxed_slice(),
+            value: Some(vec![10].into_boxed_slice()),
+        }];
+        let second = vec![KeyValueOp {
+            key: vec![2].into_boxed_slice(),
+            value: Some(vec![20].into_boxed_slice()),
+        }];
+        let first_root = root_after(H::ALGORITHM, &[&first]);
+        let second_root = root_after(H::ALGORITHM, &[&first, &second]);
+
         let ops = vec![
             DbOperation::ProposeOnDB(ProposeOnDB {
-                pairs: vec![KeyValueOp {
-                    key: vec![1].into_boxed_slice(),
-                    value: Some(vec![10].into_boxed_slice()),
-                }],
+                pairs: first,
                 returned_proposal_id: ProposalId(1),
             }),
             DbOperation::ProposeOnProposal(ProposeOnProposal {
                 proposal_id: ProposalId(1),
-                pairs: vec![KeyValueOp {
-                    key: vec![2].into_boxed_slice(),
-                    value: Some(vec![20].into_boxed_slice()),
-                }],
+                pairs: second,
                 returned_proposal_id: ProposalId(2),
             }),
             DbOperation::Commit(Commit {
                 proposal_id: ProposalId(1),
-                returned_hash: None,
+                returned_hash: Some(first_root),
             }),
             DbOperation::Commit(Commit {
                 proposal_id: ProposalId(2),
-                returned_hash: None,
+                returned_hash: Some(second_root),
             }),
         ];
 
@@ -525,5 +565,33 @@ mod tests {
         let result = replay_from_reader(Cursor::new(Vec::new()), db.as_ref(), None);
         assert!(result.is_ok());
         assert!(result.expect("ok").is_none());
+    }
+
+    #[hash_mode]
+    #[test]
+    fn replay_fails_on_forged_commit_hash<H: HashMode>() {
+        let (_tmpdir, db) = create_test_db(H::ALGORITHM);
+
+        let forged: Box<[u8]> = vec![0xAA; 32].into_boxed_slice();
+        let ops = vec![
+            DbOperation::ProposeOnDB(ProposeOnDB {
+                pairs: vec![KeyValueOp {
+                    key: vec![1].into_boxed_slice(),
+                    value: Some(vec![10].into_boxed_slice()),
+                }],
+                returned_proposal_id: ProposalId(1),
+            }),
+            DbOperation::Commit(Commit {
+                proposal_id: ProposalId(1),
+                returned_hash: Some(forged),
+            }),
+        ];
+        let buf = serialize_log(&ReplayLog::new(ops));
+
+        let result = replay_from_reader(Cursor::new(buf), db.as_ref(), None);
+        assert!(
+            matches!(result, Err(ReplayError::RootHashMismatch { .. })),
+            "expected RootHashMismatch, got {result:?}"
+        );
     }
 }

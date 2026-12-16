@@ -5,6 +5,7 @@ use std::fmt::Debug;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
+use firewood_storage::AreaIndex;
 use firewood_storage::FileIoError;
 use firewood_storage::HashMode;
 use firewood_storage::NodeHashAlgorithm;
@@ -67,6 +68,14 @@ pub type FrozenProof = Proof<Box<[ProofNode]>>;
 /// node agrees on which keys and proofs are valid.
 pub const MAX_KEY_BYTES: usize = 1024;
 
+/// The longest value firewood accepts, in bytes.
+///
+/// A node is stored in one area, so a value can only be persisted if its whole
+/// node fits in the largest area. Everything else in a node, its partial path
+/// and its children, takes a few KiB at most. Half the largest area leaves far
+/// more room than that.
+pub const MAX_VALUE_BYTES: usize = (AreaIndex::MAX_AREA_SIZE / 2) as usize;
+
 /// Byte budget for the items in a generated range or change proof, counted as
 /// the proof body encodes them. Generation stops before the item that would
 /// take the total past this budget. It always keeps the first item, so a
@@ -81,8 +90,9 @@ pub const PROOF_GENERATION_BUDGET: usize = crate::proofs::MAX_DECOMPRESSED_LEN -
 pub const MAX_PROOF_ITEMS: usize = 1 << 16;
 
 /// Rejects a batch operation that no proposal path may apply: a key or prefix
-/// longer than [`MAX_KEY_BYTES`], or, under the Ethereum hash scheme, a `Put`
-/// with an empty value, which that scheme hashes the same as no value.
+/// longer than [`MAX_KEY_BYTES`], a `Put` with a value longer than
+/// [`MAX_VALUE_BYTES`], or, under the Ethereum hash scheme, a `Put` with an
+/// empty value, which that scheme hashes the same as no value.
 pub(crate) fn check_batch_op<H: HashMode>(
     op: &BatchOp<impl KeyType, impl ValueType>,
 ) -> Result<(), CreateProposalError> {
@@ -93,11 +103,17 @@ pub(crate) fn check_batch_op<H: HashMode>(
             max: MAX_KEY_BYTES,
         });
     }
-    if H::ALGORITHM.is_ethereum()
-        && let BatchOp::Put { value, .. } = op
-        && value.as_ref().is_empty()
-    {
-        return Err(CreateProposalError::EmptyValue);
+    if let BatchOp::Put { value, .. } = op {
+        let len = value.as_ref().len();
+        if len > MAX_VALUE_BYTES {
+            return Err(CreateProposalError::ValueTooLarge {
+                len,
+                max: MAX_VALUE_BYTES,
+            });
+        }
+        if len == 0 && H::ALGORITHM.is_ethereum() {
+            return Err(CreateProposalError::EmptyValue);
+        }
     }
     Ok(())
 }
@@ -247,6 +263,10 @@ pub enum Error {
     #[error("key of {len} bytes exceeds the supported maximum of {max} bytes")]
     KeyTooLong { len: usize, max: usize },
 
+    /// A value in a proposed batch is longer than [`MAX_VALUE_BYTES`].
+    #[error("value of {len} bytes exceeds the supported maximum of {max} bytes")]
+    ValueTooLarge { len: usize, max: usize },
+
     /// A proposed batch puts an empty value under the Ethereum hash scheme,
     /// which hashes an empty value the same as no value.
     #[error("empty values are not stored under the Ethereum hash scheme, delete the key instead")]
@@ -307,6 +327,7 @@ impl From<CreateProposalError> for Error {
                 Error::InvalidConversionToPathComponent
             }
             CreateProposalError::KeyTooLong { len, max } => Error::KeyTooLong { len, max },
+            CreateProposalError::ValueTooLarge { len, max } => Error::ValueTooLarge { len, max },
             CreateProposalError::EmptyValue => Error::EmptyValue,
         }
     }
