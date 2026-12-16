@@ -37,6 +37,7 @@ use firewood_storage::ProposalSource;
 use firewood_storage::ReadableStorage;
 use firewood_storage::Recon;
 use firewood_storage::Reconstructed;
+use firewood_storage::ReconstructionSource;
 use firewood_storage::TrieReader;
 use thiserror::Error;
 use typed_builder::TypedBuilder;
@@ -267,7 +268,7 @@ impl<H: HashMode> api::DynDb for Db<H> {
 
     fn reconstruct_from_view(
         &self,
-        parent: &CommittedView,
+        parent: &ReconstructibleView,
         batch: api::OwnedBatch,
     ) -> Result<ReconstructedView<'_>, api::Error> {
         Db::reconstruct_from_view(self, parent, batch)
@@ -281,13 +282,8 @@ impl<H: HashMode> api::DynDb for Db<H> {
         Db::reconstruct_from_reconstructed(self, parent.nodestore, batch)
     }
 
-    fn committed_view(&self, hash: HashKey) -> Result<Option<CommittedView>, api::Error> {
-        match Db::committed_view(self, hash) {
-            Ok(view) => Ok(Some(view)),
-            // `hash` names a proposal, not a committed revision.
-            Err(api::Error::RevisionNotFound { .. }) => Ok(None),
-            Err(err) => Err(err),
-        }
+    fn reconstructible_view(&self, hash: HashKey) -> Result<ReconstructibleView, api::Error> {
+        Db::reconstructible_view(self, hash)
     }
 
     fn close(self: Box<Self>) -> Result<(), api::Error> {
@@ -344,16 +340,27 @@ impl<H: HashMode> Db<H> {
         Ok(db)
     }
 
-    /// Synchronously get an opaque handle to a committed historical revision.
+    /// Synchronously get an opaque handle to the proposal or committed revision
+    /// with `root_hash`, looked up in the same order as [`Db::view`].
+    ///
+    /// A handle to a proposal stays usable after the proposal is dropped or
+    /// committed, and after its revision would otherwise be reaped, because it
+    /// holds the proposal's committed parent.
     ///
     /// # Errors
     ///
     /// Returns [`api::Error::RevisionNotFound`] if `root_hash` does not identify
-    /// an available committed revision.
-    pub fn committed_view(&self, root_hash: HashKey) -> Result<CommittedView, api::Error> {
-        Ok(CommittedView {
-            nodestore: self.manager.revision(root_hash)?,
-        })
+    /// a proposal or an available committed revision.
+    pub fn reconstructible_view(
+        &self,
+        root_hash: HashKey,
+    ) -> Result<ReconstructibleView, api::Error> {
+        let nodestore: api::ArcDynReconstructionSource =
+            match self.manager.proposal_by_hash(&root_hash) {
+                Some(proposal) => proposal,
+                None => self.manager.revision(root_hash)?,
+            };
+        Ok(ReconstructibleView { nodestore })
     }
 
     /// Synchronously get a view, either committed or proposed
@@ -533,10 +540,10 @@ impl<H: HashMode> Db<H> {
     /// Returns an error if reconstruction fails.
     pub fn reconstruct_from_view(
         &self,
-        parent: &CommittedView,
+        parent: &ReconstructibleView,
         batch: impl IntoBatchIter,
     ) -> Result<ReconstructedView<'_>, api::Error> {
-        // A `CommittedView` can only be produced by a database of its own hash
+        // A `ReconstructibleView` can only be produced by a database of its own hash
         // mode, so a mismatch here means handles from two databases were mixed.
         debug_assert_eq!(parent.nodestore.node_hash_algorithm(), H::ALGORITHM);
         let nodestore =
@@ -641,13 +648,21 @@ pub struct Proposal<'db, H> {
 }
 
 #[derive(Clone, Debug)]
-/// Opaque handle to a historical committed revision.
+/// Opaque handle to a committed revision or a proposal.
 ///
 /// Use this as the parent argument to [`Db::reconstruct_from_view`]. The
 /// revision's hash mode is erased so the handle works for every mode without
 /// naming it.
-pub struct CommittedView {
-    nodestore: api::ArcDynCommittedRevision,
+pub struct ReconstructibleView {
+    nodestore: api::ArcDynReconstructionSource,
+}
+
+impl ReconstructibleView {
+    /// Returns a read-only view of this revision or proposal.
+    #[must_use]
+    pub fn view(&self) -> ArcDynDbView {
+        Arc::clone(&self.nodestore) as ArcDynDbView
+    }
 }
 
 #[derive(Debug)]
@@ -678,18 +693,39 @@ impl ReconstructedView<'_> {
 }
 
 // The erased reconstruction capabilities. These blanket impls cover every
-// hash mode `H`, which is what lets the non-generic `CommittedView` and
+// hash mode `H`, which is what lets the non-generic `ReconstructibleView` and
 // `ReconstructedView` handles work for any mode.
-impl<H: HashMode> api::DynCommittedRevision for NodeStore<Committed, FileBacked, H> {
+impl<H: HashMode> api::DynReconstructionSource for NodeStore<Committed, FileBacked, H> {
     fn begin_reconstruction(
         self: Arc<Self>,
         batch: api::OwnedBatch,
     ) -> Result<api::ArcDynReconstructed, api::Error> {
-        let mutable = self.reconstruction_child()?;
-        let mutable = RevisionManager::apply_batch_recon(mutable, batch)?;
-        let reconstructed: NodeStore<Reconstructed<FileBacked, H>, FileBacked, H> = mutable.into();
-        Ok(Arc::new(reconstructed))
+        begin_reconstruction(&self, batch)
     }
+}
+
+impl<H: HashMode> api::DynReconstructionSource for ImmutableProposalNodeStore<FileBacked, H> {
+    fn begin_reconstruction(
+        self: Arc<Self>,
+        batch: api::OwnedBatch,
+    ) -> Result<api::ArcDynReconstructed, api::Error> {
+        begin_reconstruction(&self, batch)
+    }
+}
+
+fn begin_reconstruction<T, H>(
+    parent: &Arc<NodeStore<T, FileBacked, H>>,
+    batch: api::OwnedBatch,
+) -> Result<api::ArcDynReconstructed, api::Error>
+where
+    T: ReconstructionSource<FileBacked, H>,
+    H: HashMode,
+    NodeStore<T, FileBacked, H>: TrieReader,
+{
+    let mutable = parent.reconstruction_child()?;
+    let mutable = RevisionManager::apply_batch_recon(mutable, batch)?;
+    let reconstructed: NodeStore<Reconstructed<FileBacked, H>, FileBacked, H> = mutable.into();
+    Ok(Arc::new(reconstructed))
 }
 
 impl<H: HashMode> api::DynReconstructed for NodeStore<Reconstructed<FileBacked, H>, FileBacked, H> {
@@ -1207,10 +1243,7 @@ mod test {
             .unwrap();
 
         let root = db.root_hash().expect("committed trie has a root");
-        let committed = db
-            .committed_view(root)
-            .unwrap()
-            .expect("root is a committed revision");
+        let committed = db.reconstructible_view(root).unwrap();
         let reconstructed = db
             .reconstruct_from_view(&committed, runtime_mode_puts(&[]))
             .unwrap();
@@ -1257,10 +1290,10 @@ mod test {
         serial_proposal.commit().unwrap();
 
         let parallel_historical = parallel_db
-            .committed_view(parallel_db.root_hash().unwrap())
+            .reconstructible_view(parallel_db.root_hash().unwrap())
             .unwrap();
         let serial_historical = serial_db
-            .committed_view(serial_db.root_hash().unwrap())
+            .reconstructible_view(serial_db.root_hash().unwrap())
             .unwrap();
 
         let reconstruct_batch = vec![
@@ -1390,7 +1423,7 @@ mod test {
         initial.commit().unwrap();
 
         let historical_hash = db.root_hash().unwrap();
-        let historical = db.committed_view(historical_hash).unwrap();
+        let historical = db.reconstructible_view(historical_hash).unwrap();
 
         let reconstructed = db
             .reconstruct_from_view(
@@ -1417,7 +1450,7 @@ mod test {
 
     #[hash_mode]
     #[test]
-    fn test_reconstruct_from_committed_view_uses_requested_revision<H: HashMode>() {
+    fn test_reconstruct_from_view_uses_requested_revision<H: HashMode>() {
         let db = TestDb::<H>::new();
         let key = b"k";
         let historical_value = b"historical";
@@ -1440,7 +1473,7 @@ mod test {
         .commit()
         .unwrap();
 
-        let historical = db.committed_view(historical_hash).unwrap();
+        let historical = db.reconstructible_view(historical_hash).unwrap();
         let reconstructed = db
             .reconstruct_from_view(&historical, Vec::<BatchOp<&[u8], &[u8]>>::new())
             .unwrap();
@@ -1470,7 +1503,7 @@ mod test {
             .unwrap();
         initial.commit().unwrap();
         let historical_hash = db.root_hash().unwrap();
-        let historical = db.committed_view(historical_hash).unwrap();
+        let historical = db.reconstructible_view(historical_hash).unwrap();
 
         // Build a reconstructed view on top of the historical revision.
         let original = db
@@ -1529,7 +1562,7 @@ mod test {
             .unwrap();
         initial.commit().unwrap();
         let historical_hash = db.root_hash().unwrap();
-        let historical = db.committed_view(historical_hash).unwrap();
+        let historical = db.reconstructible_view(historical_hash).unwrap();
 
         // Build a reconstructed view on top of the historical revision.
         let original = db
@@ -1562,7 +1595,7 @@ mod test {
         initial.commit().unwrap();
 
         let historical_hash = db.root_hash().unwrap();
-        let historical = db.committed_view(historical_hash).unwrap();
+        let historical = db.reconstructible_view(historical_hash).unwrap();
 
         let original = db
             .reconstruct_from_view(&historical, Vec::<BatchOp<&[u8], &[u8]>>::new())
