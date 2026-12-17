@@ -236,8 +236,12 @@ impl<H: HashMode> RevisionManager<H> {
         let header = match NodeStoreHeader::read_from_storage(storage.as_ref(), H::ALGORITHM) {
             Ok(header) => header,
             Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => {
-                // Empty file - create a new header for a fresh database
-                NodeStoreHeader::new(H::ALGORITHM)
+                // An empty file is a new database. Its header is written
+                // before anything else, so a crash during the first persist
+                // leaves a file that opens as an empty database.
+                let header = NodeStoreHeader::new(H::ALGORITHM);
+                header.flush_to(storage.as_ref())?;
+                header
             }
             Err(err) => return Err(err.into()),
         };
