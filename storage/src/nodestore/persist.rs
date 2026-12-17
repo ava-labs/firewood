@@ -316,6 +316,14 @@ impl<S: WritableStorage, H: HashMode> NodeStore<Committed, S, H> {
     /// Returns a [`FileIoError`] if any of the persistence operations fail.
     #[fastrace::trace(short_name = true)]
     pub fn persist(&self, header: &mut NodeStoreHeader) -> Result<(), FileIoError> {
+        // Backends without a node cache leave written nodes unpersisted, so
+        // persisting the head again would otherwise chain it to itself.
+        if let Some(seq) = self.kind.persisted_seq.get()
+            && header.last_seq() == Some(*seq)
+            && header.head_has_footer()
+        {
+            return Ok(());
+        }
         let new_root = self
             .kind
             .root
@@ -342,6 +350,11 @@ impl<S: WritableStorage, H: HashMode> NodeStore<Committed, S, H> {
             Some((addr, hash.clone().into_triehash()))
         });
         let unchanged_root = root_location.as_ref().map(|(addr, _)| *addr) == header.root_address();
+        if footer.is_some() {
+            // A pre-v1.2 header ignores the footer flag and sequence number on
+            // reopen, so the chain would be lost.
+            header.upgrade_to_v1_2(root_location.as_ref().map(|(_, hash)| hash.clone()));
+        }
         let head_footer_seq = footer
             .map(|footer| footer.seq)
             .or(head_footer_seq.filter(|_| unchanged_root));
@@ -601,6 +614,58 @@ mod tests {
         // inner_branch should come before root_branch
         assert!(leaf3_pos < inner_branch_pos);
         assert!(inner_branch_pos < root_pos);
+    }
+
+    fn persisted_leaf_store<H: HashMode>(
+        base: &Arc<NodeStore<Committed, MemStore, H>>,
+        value: &[u8],
+    ) -> NodeStore<Committed, MemStore, H> {
+        let mut store = NodeStore::new(base).unwrap();
+        store.root_mut().replace(create_leaf(&[1], value));
+        let store: ImmutableProposalNodeStore<_, H> = store.try_into().unwrap();
+        store.as_committed()
+    }
+
+    /// Persisting the head again must not chain it to itself, even though a
+    /// `MemStore` leaves its nodes unpersisted.
+    #[hash_mode]
+    #[test]
+    fn persisting_the_head_twice_is_a_no_op<H: HashMode>() {
+        let mut header = NodeStoreHeader::new(H::ALGORITHM);
+        let base = Arc::new(NodeStore::<Committed, _, H>::new_empty_committed(
+            MemStore::new(Vec::new()).into(),
+            DeletedNodeTracking::Enabled,
+        ));
+        let committed = persisted_leaf_store(&base, b"a");
+
+        committed.persist(&mut header).unwrap();
+        let after_first = bytemuck::bytes_of(&header).to_vec();
+        committed.persist(&mut header).unwrap();
+
+        assert_eq!(bytemuck::bytes_of(&header), after_first.as_slice());
+        assert_eq!(committed.persisted_seq(), NonZeroU64::new(1));
+        assert_eq!(header.last_seq(), NonZeroU64::new(1));
+    }
+
+    /// A footer written under a pre-v1.2 header must be recorded in a header
+    /// that reopens with it.
+    #[hash_mode]
+    #[test]
+    fn persisting_a_footer_upgrades_a_pre_v1_2_header<H: HashMode>() {
+        let mut header = NodeStoreHeader::new(H::ALGORITHM);
+        header.downgrade_to_v1();
+        let base = Arc::new(NodeStore::<Committed, _, H>::new_empty_committed(
+            MemStore::new(Vec::new()).into(),
+            DeletedNodeTracking::Enabled,
+        ));
+        let committed = persisted_leaf_store(&base, b"a");
+
+        committed.persist(&mut header).unwrap();
+
+        let storage = MemStore::new(bytemuck::bytes_of(&header).to_vec());
+        let reopened = NodeStoreHeader::read_from_storage(&storage, H::ALGORITHM).unwrap();
+        assert!(reopened.head_has_footer());
+        assert_eq!(reopened.last_seq(), NonZeroU64::new(1));
     }
 
     #[hash_mode]
