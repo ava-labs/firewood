@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 use std::collections::VecDeque;
+use std::collections::hash_map::Entry;
 use std::io;
 use std::mem::DropGuard;
 use std::num::NonZero;
@@ -235,8 +236,12 @@ impl<H: HashMode> RevisionManager<H> {
         let header = match NodeStoreHeader::read_from_storage(storage.as_ref(), H::ALGORITHM) {
             Ok(header) => header,
             Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => {
-                // Empty file - create a new header for a fresh database
-                NodeStoreHeader::new(H::ALGORITHM)
+                // An empty file is a new database. Its header is written
+                // before anything else, so a crash during the first persist
+                // leaves a file that opens as an empty database.
+                let header = NodeStoreHeader::new(H::ALGORITHM);
+                header.flush_to(storage.as_ref())?;
+                header
             }
             Err(err) => return Err(err.into()),
         };
@@ -427,7 +432,13 @@ impl<H: HashMode> RevisionManager<H> {
                 // revisions write lock. Nested locking order must remain
                 // consistent (always acquire revisions before `by_hash`) to
                 // avoid deadlocks.
-                self.by_hash.write().remove(hash);
+                // A newer revision with the same root hash replaced this one in
+                // `by_hash`, and that entry must stay.
+                if let Entry::Occupied(entry) = self.by_hash.write().entry(hash.clone())
+                    && Arc::ptr_eq(entry.get(), &oldest)
+                {
+                    entry.remove();
+                }
             }
 
             // The warning in the docs for `Arc::try_unwrap` does not apply here
@@ -537,21 +548,23 @@ impl<H: HashMode> RevisionManager<H> {
     /// 2. Try to find it in committed revisions.
     pub fn view(&self, root_hash: HashKey) -> Result<ArcDynDbView, RevisionManagerError> {
         // 1. Try to find it in proposals.
-        // BLOCKING: mutex lock on `proposals` held while scanning all proposals for the target
-        // hash. Concurrent commits that need the proposals lock will queue behind this.
-        let proposal = self
-            .proposals
-            .lock()
-            .iter()
-            .find(|p| p.root_hash().as_ref() == Some(&root_hash))
-            .cloned();
-
-        if let Some(proposal) = proposal {
+        if let Some(proposal) = self.proposal_by_hash(&root_hash) {
             return Ok(proposal);
         }
 
         // 2. Try to find it in committed revisions.
         self.revision(root_hash).map(|r| r as ArcDynDbView)
+    }
+
+    /// Returns the uncommitted proposal with `root_hash`, if any.
+    pub(crate) fn proposal_by_hash(&self, root_hash: &HashKey) -> Option<ProposedRevision<H>> {
+        // BLOCKING: mutex lock on `proposals` held while scanning all proposals for the target
+        // hash. Concurrent commits that need the proposals lock will queue behind this.
+        self.proposals
+            .lock()
+            .iter()
+            .find(|p| p.root_hash().as_ref() == Some(root_hash))
+            .cloned()
     }
 
     /// Remove a proposal from the tracking list. Retains all proposals
