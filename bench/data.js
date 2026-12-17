@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797405296396,
+  "lastUpdate": 1797491086974,
   "repoUrl": "https://github.com/ava-labs/firewood",
   "entries": {
     "C-Chain Reexecution with Firewood": [
@@ -12031,6 +12031,53 @@ window.BENCHMARK_DATA = {
           {
             "name": "BenchmarkReexecuteRange/[40000001,41000000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - block_accept_ms/ggas",
             "value": 6059.3722856445,
+            "unit": "block_accept_ms/ggas"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Neeraj",
+            "username": "Indian-boult",
+            "email": "64060864+Indian-boult@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "e4867823046a2d9cfe2b571dcd69ccf0a2328c67",
+          "message": "fix(manager): keep a newer revision with the same hash in by_hash (#2502)\n\nCloses #2490.\n\n## Why this should be merged\n\nWhen the oldest revision expires, its root hash is removed from\n`by_hash` without checking which revision the entry points at. If the\nstate went A to B to A, the entry points at the newer A, which is still\nin memory, and removing it means `revision` and `view` return\n`RevisionNotFound` for it.\n\n## How this works\n\nAs the issue suggests, the entry is removed only if it points at the\nexpiring revision, checked with `Arc::ptr_eq`. Reaping is first in,\nfirst out, so the older of two revisions with the same hash always\nexpires first, and the entry stays with the newest one.\n\nA held expired revision still leaves `by_hash`, as documented in #2477.\nThis only changes the case where the entry belongs to another revision.\n\n#2242 has the same check together with other changes and has been a\ndraft since October. This PR is only the part #2490 asks for, and I am\nhappy to close it if you would rather finish that one.\n\n## How this was tested\n\nA new test in `db/tests/revision_lookup.rs` runs in both hash modes with\n`max_revisions` of 3. The state goes A, B, A, then one more commit\nexpires the first A, and the second A must still be found by hash. It\nfails on main and passes with the fix.\n\n## Breaking Changes\n\nNone.\n\n- [x] firewood\n- [ ] firewood-storage\n- [ ] firewood-ffi (C api)\n- [ ] firewood-go (Go api)\n- [ ] fwdctl",
+          "timestamp": "2026-12-17T03:22:55Z",
+          "url": "https://github.com/ava-labs/firewood/commit/e4867823046a2d9cfe2b571dcd69ccf0a2328c67"
+        },
+        "date": 1797491085884,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "BenchmarkReexecuteRange/[33000001,33500000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - mgas/s",
+            "value": 163.79028022597586,
+            "unit": "mgas/s"
+          },
+          {
+            "name": "BenchmarkReexecuteRange/[33000001,33500000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - ms/ggas",
+            "value": 6105.368393169205,
+            "unit": "ms/ggas"
+          },
+          {
+            "name": "BenchmarkReexecuteRange/[33000001,33500000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - block_parse_ms/ggas",
+            "value": 71.45703529229624,
+            "unit": "block_parse_ms/ggas"
+          },
+          {
+            "name": "BenchmarkReexecuteRange/[33000001,33500000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - block_verify_ms/ggas",
+            "value": 3.4498224396282984,
+            "unit": "block_verify_ms/ggas"
+          },
+          {
+            "name": "BenchmarkReexecuteRange/[33000001,33500000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - block_accept_ms/ggas",
+            "value": 6027.4666046883585,
             "unit": "block_accept_ms/ggas"
           }
         ]
