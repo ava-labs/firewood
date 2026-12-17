@@ -2499,6 +2499,29 @@ mod test {
         db.assert_check_clean_except_leaks();
     }
 
+    /// A revision a view still holds leaves the index when it is next to
+    /// expire, so a reopen must not make it readable again.
+    #[hash_mode]
+    #[test]
+    fn test_reopen_does_not_recover_a_withdrawn_pinned_revision<H: HashMode>() {
+        let mut db = TestDb::<H>::new_with_config(config_with_max_revisions(3));
+        let mut hashes = vec![commit_value(&db, 0)];
+        db.wait_persisted();
+        let pinned = db.revision(hashes[0].clone()).unwrap();
+        for value in 1..6 {
+            hashes.push(commit_value(&db, value));
+            db.wait_persisted();
+        }
+        assert!(db.revision(hashes[0].clone()).is_err());
+        drop(pinned);
+
+        // With room for every revision, only the cutoff keeps revision 0 out.
+        db.dbconfig = config_with_max_revisions(16);
+        db = db.reopen();
+        assert_eq!(live_values(&db, &hashes), [1, 2, 3, 4, 5]);
+        db.assert_check_clean_except_leaks();
+    }
+
     /// Emptying the trie ends the root chain, since the header has no root to
     /// link from, so a reopen recovers only the empty head. The next root
     /// starts a new chain.

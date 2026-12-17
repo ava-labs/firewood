@@ -478,6 +478,10 @@ impl<H: HashMode> RevisionManager<H> {
                 }
                 Err(original) => {
                     warn!("Oldest revision could not be reaped; still referenced");
+                    // It has left `by_hash`, so a reopen must not recover it
+                    // either. Its nodes stay allocated until a later commit
+                    // reaps it.
+                    expired = original.persisted_seq().or(expired);
                     revisions.push_front(original);
                     break;
                 }
