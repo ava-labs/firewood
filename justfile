@@ -62,6 +62,31 @@ ci-check-go-generate:
         exit 1
     fi
 
+# Regenerate Bazel module metadata after changing Bazel or Cargo dependencies.
+update-bazel-metadata:
+    ./scripts/update-bazel-ffi-crates.sh
+    ./scripts/run-bazel.sh mod tidy
+
+# Check generated Bazel metadata against the working tree without changing it.
+ci-check-bazel-metadata:
+    ./scripts/check-bazel-metadata.sh
+
+# Exercise Bazel FFI configuration, metadata, and cache validation.
+ci-test-bazel-checks:
+    ./scripts/test-bazel-checks.sh
+
+# Check that Cargo's MSRV and edition match Bazel's Rust toolchain.
+ci-check-bazel-toolchain:
+    ./scripts/check-bazel-toolchain.sh
+
+# Compare selected Rust compile settings for the Bazel and Cargo FFI builds.
+ci-check-bazel-cargo-equivalence:
+    ./scripts/check-bazel-cargo-equivalence.sh
+
+# Build and test the Bazel FFI.
+ci-test-ffi-bazel:
+    ./scripts/test-ffi-bazel.sh
+
 # Check for unused Rust dependencies as CI does.
 ci-machete:
     cargo machete --with-metadata
@@ -119,6 +144,10 @@ lint:
     ./scripts/run-just.sh ci-lint-ffi
     ./scripts/run-just.sh ci-check-go-generate
     ./scripts/run-just.sh ci-check-ffi-header
+    ./scripts/run-just.sh ci-check-bazel-metadata
+    ./scripts/run-just.sh ci-check-bazel-toolchain
+    ./scripts/run-just.sh ci-check-bazel-cargo-equivalence
+    ./scripts/run-just.sh ci-test-bazel-checks
     ./scripts/run-just.sh ci-machete
 
 # Run macOS-compatible CI unit tests (differential fuzzing remains Linux-only).
@@ -132,6 +161,7 @@ test:
     ./scripts/run-just.sh ci-test-ffi firewood
     ./scripts/run-just.sh ci-test-ffi ethhash
     ./scripts/run-just.sh ci-test-ffi-compat
+    ./scripts/run-just.sh ci-test-ffi-bazel
 
 # Run every macOS-compatible pre-push check, with linting first.
 prepush: lint test
