@@ -16,6 +16,7 @@ use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::OnceLock;
+use std::sync::Weak;
 
 use firewood_metrics::GaugeExt;
 use firewood_metrics::firewood_counter;
@@ -157,8 +158,14 @@ pub(crate) struct RevisionManager<H> {
     /// reference keeps it in `in_memory_revisions`, so new callers cannot fetch it.
     by_hash: RwLock<HashMap<TrieHash, CommittedRevision<H>>>,
 
-    /// Active proposals that have not yet been committed.
-    proposals: Mutex<Vec<ProposedRevision<H>>>,
+    /// Proposals that have not yet been committed, so `view` can find them by
+    /// root hash and a commit can reparent their children.
+    ///
+    /// The entries are weak, so a proposal is freed when its last handle or
+    /// view drops, with no commit needed. A child proposal keeps its parent's
+    /// nodes but not the parent's entry. Entries of dropped proposals are
+    /// removed by each commit, and by `add_proposal` when the list is full.
+    proposals: Mutex<Vec<Weak<ImmutableProposalNodeStore<FileBacked, H>>>>,
 
     /// Lazily initialized thread pool for parallel operations.
     threadpool: OnceLock<ThreadPool>,
@@ -489,46 +496,27 @@ impl<H: HashMode> RevisionManager<H> {
         proposal: &ProposedRevision<H>,
         committed: &CommittedRevision<H>,
     ) {
-        // Free the proposal being committed and any proposals no longer referenced
-        // by anyone else, then reparent the survivors that referenced this proposal.
+        // Remove the entries of the proposal being committed and of dropped
+        // proposals, then reparent the survivors that referenced this proposal.
         // Both phases run under a single lock acquisition so the reparented set is
         // exactly the survivors of cleanup — no other thread can insert or remove
         // proposals between the two phases.
         //
         // BLOCKING: mutex lock on `proposals`. Held while scanning all open proposals
         // (cleanup) and then iterating survivors (reparent). Duration is proportional
-        // to the number of live proposals. In pathological cases (many stale proposals)
-        // this extends the overall time the commit function runs, though it is no
-        // longer inside the `in_memory_revisions` write lock at this point.
+        // to the number of open proposals. It runs outside the
+        // `in_memory_revisions` write lock.
         let mut lock = self.proposals.lock();
-        let mut discarded = 0u64;
-        lock.retain(|p| {
-            // The proposal being committed leaves the list but isn't a
-            // discard — it was successfully committed. Only abandoned
-            // proposals (no external strong refs) count toward
-            // PROPOSALS_DISCARDED.
-            if Arc::ptr_eq(p, proposal) {
-                return false;
-            }
-            if Arc::strong_count(p) <= 1 {
-                discarded = discarded.wrapping_add(1);
-                return false;
-            }
-            true
-        });
-
-        if discarded > 0 {
-            firewood_counter!(PROPOSALS_DISCARDED).increment(discarded);
-        }
-
-        // Update uncommitted proposals gauge after cleanup
-        firewood_gauge!(PROPOSALS_UNCOMMITTED).set_integer(lock.len());
+        // The proposal being committed leaves the list but isn't a discard,
+        // it was successfully committed.
+        lock.retain(|p| !std::ptr::eq(p.as_ptr(), Arc::as_ptr(proposal)));
+        Self::prune_dropped_proposals(&mut lock);
 
         // Reparent any surviving proposals that have this proposal as a parent.
         // `commit_reparent` only locks each proposal's own `parent` field, not
         // `self.proposals`, so calling it under the outer lock cannot deadlock.
-        for p in lock.iter() {
-            proposal.commit_reparent(p, committed);
+        for p in lock.iter().filter_map(Weak::upgrade) {
+            proposal.commit_reparent(&p, committed);
         }
         drop(lock);
 
@@ -563,8 +551,8 @@ impl<H: HashMode> RevisionManager<H> {
         self.proposals
             .lock()
             .iter()
+            .filter_map(Weak::upgrade)
             .find(|p| p.root_hash().as_ref() == Some(root_hash))
-            .cloned()
     }
 
     /// Remove a proposal from the tracking list. Retains all proposals
@@ -572,7 +560,7 @@ impl<H: HashMode> RevisionManager<H> {
     pub fn remove_proposal(&self, proposal: &ProposedRevision<H>) {
         let len = {
             let mut lock = self.proposals.lock();
-            lock.retain(|p| !Arc::ptr_eq(p, proposal));
+            lock.retain(|p| !std::ptr::eq(p.as_ptr(), Arc::as_ptr(proposal)));
             lock.len()
         };
         firewood_gauge!(PROPOSALS_UNCOMMITTED).set_integer(len);
@@ -580,14 +568,34 @@ impl<H: HashMode> RevisionManager<H> {
 
     pub fn add_proposal(&self, proposal: ProposedRevision<H>) {
         let len = {
-            // BLOCKING: mutex lock on `proposals`. Short critical section (just a push), but
-            // contends with view(), commit() cleanup, and the reparent loop.
+            // BLOCKING: mutex lock on `proposals`. Short critical section, a push
+            // that first removes the entries of dropped proposals only when the
+            // list is full, so it is amortized O(1). Contends with view(), commit()
+            // cleanup, and the reparent loop.
             let mut lock = self.proposals.lock();
-            lock.push(proposal);
+            if lock.len() == lock.capacity() {
+                Self::prune_dropped_proposals(&mut lock);
+            }
+            lock.push(Arc::downgrade(&proposal));
             lock.len()
         };
         // Update uncommitted proposals gauge after adding
         firewood_gauge!(PROPOSALS_UNCOMMITTED).set_integer(len);
+    }
+
+    /// Removes the entries of proposals that were dropped without a commit,
+    /// counts them in `PROPOSALS_DISCARDED`, and updates
+    /// `PROPOSALS_UNCOMMITTED`.
+    fn prune_dropped_proposals(
+        proposals: &mut Vec<Weak<ImmutableProposalNodeStore<FileBacked, H>>>,
+    ) {
+        let before = proposals.len();
+        proposals.retain(|p| p.strong_count() > 0);
+        let discarded = before.saturating_sub(proposals.len());
+        if discarded > 0 {
+            firewood_counter!(PROPOSALS_DISCARDED).increment(discarded as u64);
+        }
+        firewood_gauge!(PROPOSALS_UNCOMMITTED).set_integer(proposals.len());
     }
 
     /// Retrieve a committed revision by its root hash.
@@ -783,6 +791,7 @@ mod tests {
             self.proposals
                 .lock()
                 .iter()
+                .filter_map(Weak::upgrade)
                 .filter_map(|p| p.root_hash().or_else(H::default_root_hash))
                 .collect()
         }
@@ -790,6 +799,12 @@ mod tests {
         /// Wait until all pending commits have been persisted.
         pub(crate) fn wait_persisted(&self) {
             self.persist_worker.wait_persisted();
+        }
+
+        /// Number of entries in the proposal list, including entries of
+        /// dropped proposals that have not been removed yet.
+        pub(crate) fn proposal_entry_count(&self) -> usize {
+            self.proposals.lock().len()
         }
 
         /// Number of committed revisions still held in memory.

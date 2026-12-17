@@ -1671,12 +1671,11 @@ mod test {
         let proposal3 = db.propose(batch3).unwrap();
         assert_eq!(&*proposal3.val(b"k3").unwrap().unwrap(), b"v3");
 
-        // the proposal is dropped here, but the underlying
-        // nodestore is still accessible because it's referenced by the revision manager
-        // The third proposal remains referenced
+        // Dropping the second proposal frees it, so it is no longer known.
         let p2hash = proposal2.root_hash().unwrap();
         assert!(db.manager.proposal_hashes().contains(&p2hash));
         drop(proposal2);
+        assert!(!db.manager.proposal_hashes().contains(&p2hash));
 
         // commit the first proposal
         proposal1.commit().unwrap();
@@ -1685,11 +1684,7 @@ mod test {
         let historical = db.revision(committed).unwrap();
         assert_eq!(&*historical.val(b"k1").unwrap().unwrap(), b"v1");
 
-        // the second proposal shouldn't be available to commit anymore
-        assert!(!db.manager.proposal_hashes().contains(&p2hash));
-
-        // the third proposal should still be contained within the all_hashes list
-        // would be deleted if another proposal was committed and proposal3 was dropped here
+        // the third proposal is still known while its handle is held
         let hash3 = proposal3.root_hash().unwrap();
         assert!(db.manager.proposal_hashes().contains(&hash3));
     }
@@ -1724,12 +1719,12 @@ mod test {
         let proposal3 = proposal2.propose(batch3).unwrap();
         assert_eq!(&*proposal3.val(b"k3").unwrap().unwrap(), b"v3");
 
-        // the proposal is dropped here, but the underlying
-        // nodestore is still accessible because it's referenced by the revision manager
-        // The third proposal remains referenced
+        // Dropping the second proposal removes it from the known proposals.
+        // The third proposal, built on it, keeps its nodes.
         let p2hash = proposal2.root_hash().unwrap();
         assert!(db.manager.proposal_hashes().contains(&p2hash));
         drop(proposal2);
+        assert!(!db.manager.proposal_hashes().contains(&p2hash));
 
         // commit the first proposal
         proposal1.commit().unwrap();
@@ -1738,10 +1733,7 @@ mod test {
         let historical = db.revision(committed).unwrap();
         assert_eq!(&*historical.val(b"k1").unwrap().unwrap(), b"v1");
 
-        // the second proposal shouldn't be available to commit anymore
-        assert!(!db.manager.proposal_hashes().contains(&p2hash));
-
-        // the third proposal should still be contained within the all_hashes list
+        // the third proposal is still known while its handle is held
         let hash3 = proposal3.root_hash().unwrap();
         assert!(db.manager.proposal_hashes().contains(&hash3));
 
