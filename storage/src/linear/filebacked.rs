@@ -141,18 +141,32 @@ impl FileBacked {
         create: bool,
         cache_read_strategy: CacheReadStrategy,
     ) -> Result<Self, FileIoError> {
-        let fd = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .truncate(truncate)
-            .create(create)
-            .open(&path)
-            .map_err(|e| FileIoError {
-                inner: e,
-                filename: Some(path.clone()),
-                offset: 0,
-                context: Some("file open".to_owned()),
-            })?;
+        Self::open(
+            path,
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .truncate(truncate)
+                .create(create),
+            node_cache_memory_limit,
+            freelist_memory_limit_kb,
+            cache_read_strategy,
+        )
+    }
+
+    fn open(
+        path: PathBuf,
+        options: &OpenOptions,
+        node_cache_memory_limit: NonZero<usize>,
+        freelist_memory_limit_kb: NonZero<usize>,
+        cache_read_strategy: CacheReadStrategy,
+    ) -> Result<Self, FileIoError> {
+        let fd = options.open(&path).map_err(|e| FileIoError {
+            inner: e,
+            filename: Some(path.clone()),
+            offset: 0,
+            context: Some("file open".to_owned()),
+        })?;
 
         #[cfg(io_uring)]
         let ring = super::io_uring::IoUringProxy::new().map_err(|err| FileIoError {
@@ -180,6 +194,22 @@ impl FileBacked {
         self.fd
             .set_len(size)
             .map_err(|e| self.file_io_error(e, 0, Some("set_len".to_owned())))
+    }
+
+    /// Opens an existing file read-only to exercise write failure handling.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if opening the file or initializing the I/O backend fails.
+    #[cfg(any(test, feature = "test_utils"))]
+    pub fn with_read_only(path: PathBuf) -> Result<Self, FileIoError> {
+        Self::open(
+            path,
+            OpenOptions::new().read(true),
+            NonZero::<usize>::MIN,
+            NonZero::<usize>::MIN,
+            CacheReadStrategy::WritesOnly,
+        )
     }
 }
 
@@ -424,6 +454,17 @@ mod test {
             freelist_entries_for_kb(NonZero::<usize>::MAX).get(),
             usize::MAX / FREE_LIST_CACHE_ENTRY_SIZE
         );
+    }
+
+    #[test]
+    fn read_only_storage_rejects_writes() {
+        // EBADF (bad file descriptor) means the descriptor is not open for writing here.
+        const EBADF: i32 = 9;
+
+        let file = NamedTempFile::new().unwrap();
+        let storage = FileBacked::with_read_only(file.path().to_path_buf()).unwrap();
+        let err = storage.write(0, b"data").unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(EBADF));
     }
 
     #[test]
