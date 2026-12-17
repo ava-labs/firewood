@@ -19,6 +19,20 @@ use crate::manager::DB_FILE_NAME;
 /// header. A crash between those writes leaves the file as the open created
 /// it, followed by nodes that nothing references. That file must open as an
 /// empty database.
+/// A crash right after the first persist writes the free lists, before any
+/// node, leaves the 216-byte prefix of an empty header.
+#[hash_mode]
+#[test]
+fn crash_after_the_first_free_list_write_opens_empty<H: HashMode>() {
+    let created = TestDb::<H>::new();
+    let mut image = std::fs::read(created.path().join(DB_FILE_NAME)).unwrap();
+    image.resize(image.len().max(216), 0);
+    let crashed = tempfile::tempdir().unwrap();
+    std::fs::write(crashed.path().join(DB_FILE_NAME), image).unwrap();
+    Db::<H>::new(crashed.path(), DbConfig::builder().build())
+        .expect("a crash after the first free-list write leaves a file that opens");
+}
+
 #[hash_mode]
 #[test]
 fn crash_before_the_first_header_update_opens_empty<H: HashMode>() {
