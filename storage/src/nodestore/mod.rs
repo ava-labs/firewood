@@ -253,10 +253,15 @@ impl<S: ReadableStorage, H: HashMode> NodeStore<Committed, S, H> {
         self.kind.expired
     }
 
-    /// Records the newest expired root's sequence number. Taking `&mut self`
-    /// limits this to before the revision is shared.
+    /// Records the newest expired root's sequence number, with `None` meaning
+    /// no root has expired. A revision persists with a root footer only after
+    /// this call, because a chained root is safe to follow only while the
+    /// owner advances the cutoff as it frees revisions with
+    /// [`NodeStore::reap_deleted`]. Taking `&mut self` limits this to before
+    /// the revision is shared.
     pub const fn set_expired(&mut self, expired: Option<NonZeroU64>) {
         self.kind.expired = expired;
+        self.kind.expiry_tracked = true;
     }
 }
 
@@ -750,6 +755,10 @@ pub struct Committed {
     id: CommittedId,
     persisted_seq: std::sync::OnceLock<NonZeroU64>,
     expired: Option<NonZeroU64>,
+    /// Whether the owner called [`NodeStore::set_expired`]. Only an owner that
+    /// supplies the cutoff also advances it as it frees revisions, so only its
+    /// roots are chained.
+    expiry_tracked: bool,
 }
 
 impl Default for Committed {
@@ -761,6 +770,7 @@ impl Default for Committed {
             id: CommittedId::next(),
             persisted_seq: std::sync::OnceLock::new(),
             expired: None,
+            expiry_tracked: false,
         }
     }
 }
@@ -1748,7 +1758,8 @@ mod tests {
 
         let node_store = ImmutableProposalNodeStore::<_, H>::try_from(node_store).unwrap();
 
-        let node_store = node_store.as_committed();
+        let mut node_store = node_store.as_committed();
+        node_store.set_expired(None);
 
         let err = node_store.persist(&mut header).unwrap_err();
         let err_ctx = err.context();

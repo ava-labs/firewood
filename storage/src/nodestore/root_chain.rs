@@ -372,6 +372,7 @@ mod tests {
                 head = ImmutableProposalNodeStore::try_from(proposal)
                     .unwrap()
                     .as_committed();
+                head.set_expired(None);
                 head.persist(&mut header).unwrap();
                 let root_seq = seq(u64::from(value).saturating_add(1));
                 roots.push((

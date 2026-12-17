@@ -330,13 +330,16 @@ impl<S: WritableStorage, H: HashMode> NodeStore<Committed, S, H> {
             .as_ref()
             .is_some_and(|root| root.unpersisted().is_some());
         // Archive mode keeps revisions in the `RootStore` and tracks no
-        // deleted nodes; its roots carry no footer. Neither does a root after
-        // `u64::MAX`, which only a corrupt header can reach.
+        // deleted nodes; its roots carry no footer. Neither does a root whose
+        // owner never supplied an expiry cutoff, nor one after `u64::MAX`,
+        // which only a corrupt header can reach.
         let head_footer_seq = header.last_seq().filter(|_| header.head_has_footer());
         let footer = header
             .last_seq()
             .map_or(Some(NonZeroU64::MIN), |last| last.checked_add(1))
-            .filter(|_| new_root && self.deleted_node_tracking.is_enabled())
+            .filter(|_| {
+                new_root && self.kind.expiry_tracked && self.deleted_node_tracking.is_enabled()
+            })
             .map(|seq| RootFooter {
                 seq,
                 prior: header.root_address().filter(|_| head_footer_seq.is_some()),
@@ -623,7 +626,31 @@ mod tests {
         let mut store = NodeStore::new(base).unwrap();
         store.root_mut().replace(create_leaf(&[1], value));
         let store: ImmutableProposalNodeStore<_, H> = store.try_into().unwrap();
-        store.as_committed()
+        let mut committed = store.as_committed();
+        committed.set_expired(None);
+        committed
+    }
+
+    /// An owner that supplies no expiry cutoff cannot keep a chain readable as
+    /// it frees revisions, so its roots carry no footer.
+    #[hash_mode]
+    #[test]
+    fn persisting_without_a_cutoff_writes_no_footer<H: HashMode>() {
+        let mut header = NodeStoreHeader::new(H::ALGORITHM);
+        let base = Arc::new(NodeStore::<Committed, _, H>::new_empty_committed(
+            MemStore::new(Vec::new()).into(),
+            DeletedNodeTracking::Enabled,
+        ));
+        let mut store = NodeStore::new(&base).unwrap();
+        store.root_mut().replace(create_leaf(&[1], b"a"));
+        let store: ImmutableProposalNodeStore<_, H> = store.try_into().unwrap();
+        let committed = store.as_committed();
+
+        committed.persist(&mut header).unwrap();
+
+        assert_eq!(committed.persisted_seq(), None);
+        assert_eq!(header.last_seq(), None);
+        assert!(!header.head_has_footer());
     }
 
     /// Persisting the head again must not chain it to itself, even though a
