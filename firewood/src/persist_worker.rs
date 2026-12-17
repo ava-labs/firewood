@@ -299,13 +299,13 @@ impl<H> PersistChannel<H> {
         Ok(())
     }
 
-    /// Blocks until there is work to do, then returns a [`PersistDataGuard`]
+    /// Blocks until there is work to do, then returns a [`PersistData`]
     /// containing the latest committed revision and the pending reaps.
     ///
     /// ## Errors
     ///
     /// Returns an error if the channel has been shut down.
-    fn pop(&self) -> Result<PersistDataGuard<'_, H>, PersistError> {
+    fn pop(&self) -> Result<PersistData<H>, PersistError> {
         let (permits_to_release, pending_reaps, latest_committed) = {
             let mut state = self.state.lock();
             loop {
@@ -336,12 +336,26 @@ impl<H> PersistChannel<H> {
             }
         };
 
-        Ok(PersistDataGuard {
-            channel: self,
+        Ok(PersistData {
             permits_to_release,
             pending_reaps,
             latest_committed,
         })
+    }
+
+    /// Return permits only after the checkpoint advances. On error, blocked
+    /// committers must wait for shutdown so they observe the worker's failure.
+    fn release_permits(&self, count: u64) {
+        if count == 0 {
+            return;
+        }
+
+        let mut state = self.state.lock();
+        state.permits_available = state
+            .permits_available
+            .saturating_add(count)
+            .min(state.max_permits.get());
+        self.commit_not_full.notify_all();
     }
 
     /// Signals shutdown and wakes all waiting threads (both committers and
@@ -397,39 +411,15 @@ impl<H> PersistChannelState<H> {
     }
 }
 
-/// RAII guard returned by [`PersistChannel::pop`] that carries the data for
-/// one persistence cycle: a committed revision and the pending reaps.
-///
-/// On drop, it returns consumed permits back to the channel and notifies
-/// blocked committers via [`commit_not_full`](PersistChannel::commit_not_full),
-/// ensuring backpressure is released even if the persist loop exits early due
-/// to an error.
-struct PersistDataGuard<'a, H> {
-    channel: &'a PersistChannel<H>,
+/// Work taken from the channel for one persistence cycle.
+struct PersistData<H> {
     /// Number of permits consumed by commits since the last persist cycle.
-    /// Released back to the channel on drop.
+    /// Released back to the channel after a successful persistence cycle.
     permits_to_release: u64,
     /// Expired node stores whose deleted nodes should be returned to free lists.
     pending_reaps: Vec<NodeStore<Committed, FileBacked, H>>,
     /// The latest committed revision to persist.
     latest_committed: Option<CommittedRevision<H>>,
-}
-
-impl<H> Drop for PersistDataGuard<'_, H> {
-    /// Releases permits back to the channel on drop of the guard.
-    fn drop(&mut self) {
-        if self.permits_to_release == 0 {
-            return;
-        }
-
-        let mut state = self.channel.state.lock();
-        state.permits_available = state
-            .permits_available
-            .saturating_add(self.permits_to_release)
-            .min(state.max_permits.get());
-
-        self.channel.commit_not_full.notify_all();
-    }
 }
 
 /// Shared state between `PersistWorker` and `PersistLoop`.
@@ -478,18 +468,23 @@ impl<H: HashMode> PersistLoop<H> {
 
     /// Processes pending work until shutdown or an error occurs.
     fn event_loop(&self) -> Result<(), PersistError> {
-        while let Ok(mut persist_data) = self.shared.channel.pop() {
+        while let Ok(persist_data) = self.shared.channel.pop() {
             let cycle_start = std::time::Instant::now();
 
             // Persist before reaping, so expired revisions' nodes are freed
             // only after a newer root is on disk.
-            if let Some(revision) = persist_data.latest_committed.take() {
+            if let Some(revision) = persist_data.latest_committed {
                 self.persist_revision(&revision)?;
             }
 
-            for nodestore in std::mem::take(&mut persist_data.pending_reaps) {
+            for nodestore in persist_data.pending_reaps {
                 self.reap(nodestore)?;
             }
+
+            // Release the revision before waking committers that may need to reap it.
+            self.shared
+                .channel
+                .release_permits(persist_data.permits_to_release);
 
             firewood_histogram!(cheap: PERSIST_CYCLE_DURATION_SECONDS)
                 .record(cycle_start.elapsed().as_secs_f64());
@@ -605,6 +600,16 @@ mod tests {
 
     use super::*;
 
+    fn test_shared_state<H: HashMode>() -> Arc<SharedState<H>> {
+        Arc::new(SharedState::<H> {
+            error: OnceLock::new(),
+            header: Mutex::new(NodeStoreHeader::new(H::ALGORITHM)),
+            root_store: None,
+            persist_on_shutdown: OnceLock::new(),
+            channel: PersistChannel::new(NonZeroU64::MIN, 0),
+        })
+    }
+
     #[test]
     fn worker_panic_remains_observable_after_join() {
         #[derive(Debug)]
@@ -625,13 +630,7 @@ mod tests {
         let new_nodestore =
             || NodeStore::new_empty_committed(storage.clone(), DeletedNodeTracking::Enabled);
         let revision = Arc::new(new_nodestore());
-        let shared = Arc::new(SharedState::<MerkleDbHash> {
-            error: OnceLock::new(),
-            header: Mutex::new(NodeStoreHeader::new(MerkleDbHash::ALGORITHM)),
-            root_store: None,
-            persist_on_shutdown: OnceLock::new(),
-            channel: PersistChannel::new(NonZeroU64::MIN, 0),
-        });
+        let shared = test_shared_state::<MerkleDbHash>();
         let persist_loop = PersistLoop {
             shared: shared.clone(),
         };
@@ -668,5 +667,25 @@ mod tests {
             worker.close(revision),
             Err(PersistError::Shutdown)
         ));
+    }
+
+    #[test]
+    fn failed_persist_keeps_permit_until_shutdown() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let storage = FileBacked::with_read_only(file.path().to_path_buf()).unwrap();
+        let revision = Arc::new(NodeStore::new_empty_committed(
+            Arc::new(storage),
+            DeletedNodeTracking::Enabled,
+        ));
+        let shared = test_shared_state::<MerkleDbHash>();
+        let worker = PersistLoop {
+            shared: shared.clone(),
+        };
+        shared.channel.push(revision, Vec::new()).unwrap();
+        let result = worker.event_loop();
+        assert!(matches!(result, Err(PersistError::FileIo(_))));
+
+        // The channel should still hold the permit even after the failed persist attempt.
+        assert_eq!(shared.channel.state.lock().permits_available, 0);
     }
 }
