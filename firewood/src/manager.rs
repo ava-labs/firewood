@@ -164,7 +164,7 @@ pub(crate) struct RevisionManager<H> {
     /// The entries are weak, so a proposal is freed when its last handle or
     /// view drops, with no commit needed. A child proposal keeps its parent's
     /// nodes but not the parent's entry. Entries of dropped proposals are
-    /// removed by the next `add_proposal` or commit.
+    /// removed by each commit, and by `add_proposal` when the list is full.
     proposals: Mutex<Vec<Weak<ImmutableProposalNodeStore<FileBacked, H>>>>,
 
     /// Lazily initialized thread pool for parallel operations.
@@ -496,8 +496,8 @@ impl<H: HashMode> RevisionManager<H> {
         proposal: &ProposedRevision<H>,
         committed: &CommittedRevision<H>,
     ) {
-        // Free the proposal being committed and any proposals no longer referenced
-        // by anyone else, then reparent the survivors that referenced this proposal.
+        // Remove the entries of the proposal being committed and of dropped
+        // proposals, then reparent the survivors that referenced this proposal.
         // Both phases run under a single lock acquisition so the reparented set is
         // exactly the survivors of cleanup — no other thread can insert or remove
         // proposals between the two phases.
@@ -515,14 +515,10 @@ impl<H: HashMode> RevisionManager<H> {
         // Reparent any surviving proposals that have this proposal as a parent.
         // `commit_reparent` only locks each proposal's own `parent` field, not
         // `self.proposals`, so calling it under the outer lock cannot deadlock.
-        // A survivor whose last handle drops meanwhile is freed after the lock
-        // is released, when `survivors` drops.
-        let survivors: Vec<ProposedRevision<H>> = lock.iter().filter_map(Weak::upgrade).collect();
-        for p in &survivors {
-            proposal.commit_reparent(p, committed);
+        for p in lock.iter().filter_map(Weak::upgrade) {
+            proposal.commit_reparent(&p, committed);
         }
         drop(lock);
-        drop(survivors);
 
         if crate::logger::trace_enabled() {
             let committed = proposal.as_committed();
@@ -572,11 +568,14 @@ impl<H: HashMode> RevisionManager<H> {
 
     pub fn add_proposal(&self, proposal: ProposedRevision<H>) {
         let len = {
-            // BLOCKING: mutex lock on `proposals`, held while removing the entries of
-            // dropped proposals and pushing the new one. Contends with view(),
-            // commit() cleanup, and the reparent loop.
+            // BLOCKING: mutex lock on `proposals`. Short critical section, a push
+            // that first removes the entries of dropped proposals only when the
+            // list is full, so it is amortized O(1). Contends with view(), commit()
+            // cleanup, and the reparent loop.
             let mut lock = self.proposals.lock();
-            Self::prune_dropped_proposals(&mut lock);
+            if lock.len() == lock.capacity() {
+                Self::prune_dropped_proposals(&mut lock);
+            }
             lock.push(Arc::downgrade(&proposal));
             lock.len()
         };

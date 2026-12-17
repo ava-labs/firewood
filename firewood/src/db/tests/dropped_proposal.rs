@@ -9,6 +9,7 @@ use firewood_macros::hash_mode;
 use firewood_storage::EthHash;
 use firewood_storage::HashMode;
 use firewood_storage::MerkleDbHash;
+use firewood_storage::rlp_encode_account;
 
 use super::TestDb;
 use crate::api::BatchOp;
@@ -19,15 +20,9 @@ use crate::api::Proposal as _;
 /// Puts a single account whose balance is `balance`. The key and value are
 /// valid under both hash schemes.
 fn batch(balance: u8) -> Vec<BatchOp<Vec<u8>, Vec<u8>>> {
-    // [nonce, balance, storageRoot, codeHash]
-    let mut rlp = rlp::RlpStream::new_list(4);
-    rlp.append(&1u64);
-    rlp.append(&u64::from(balance));
-    rlp.append(&[0u8; 32].as_slice());
-    rlp.append(&[1u8; 32].as_slice());
     vec![BatchOp::Put {
         key: vec![0xAA; 32],
-        value: rlp.out().to_vec(),
+        value: rlp_encode_account(1, u64::from(balance), &[0; 32], &[1; 32]).into_vec(),
     }]
 }
 
@@ -61,7 +56,9 @@ fn propose_only_loop_does_not_grow_the_proposal_list<H: HashMode>() {
         drop(db.propose(batch(balance)).unwrap());
     }
 
-    assert!(db.manager.proposal_entry_count() <= 1);
+    // `add_proposal` removes the entries of dropped proposals whenever the
+    // list is full, so it never grows past its first allocation.
+    assert!(db.manager.proposal_entry_count() < 16);
 }
 
 /// A dropped proposal stays findable by its hash while a view of it is held.
