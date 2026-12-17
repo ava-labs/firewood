@@ -130,7 +130,7 @@ impl Version {
     /// during hashing, so recomputation is not needed. All older versions
     /// require it. A `firewood-v2` database records the answer in its header
     /// flags instead; see [`NodeStoreHeader::must_recompute_storage_hash`].
-    pub const fn must_recompute_storage_hash(self) -> bool {
+    pub(crate) const fn must_recompute_storage_hash(self) -> bool {
         !self.is_v2() && self.as_u128() != const { Self::VALID_V1_VERSIONS[0].as_u128() }
     }
 
