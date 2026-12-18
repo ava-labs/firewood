@@ -160,8 +160,8 @@ mod value_length {
     use crate::api::DbView as _;
     use crate::api::Error;
     use crate::api::MAX_KEY_BYTES;
-    use crate::api::MAX_VALUE_BYTES;
     use crate::api::Proposal as _;
+    use crate::api::max_value_bytes;
     use crate::db::DbConfig;
     use crate::db::UseParallel;
 
@@ -180,25 +180,91 @@ mod value_length {
     #[hash_mode]
     #[test_matrix(
         [b"k", b""],
-        [MAX_VALUE_BYTES, MAX_VALUE_BYTES + 1],
+        [0, 1],
         [UseParallel::Never, UseParallel::Always]
     )]
     fn propose_enforces_the_value_length_limit<H: HashMode>(
         key: &[u8],
-        len: usize,
+        over: usize,
         use_parallel: UseParallel,
     ) {
+        let limit = max_value_bytes(H::ALGORITHM);
+        let len = limit.saturating_add(over);
         let db =
             TestDb::<H>::new_with_config(DbConfig::builder().use_parallel(use_parallel).build());
         let result = db.propose(vec![put(key, len)]).map(drop);
-        if len <= MAX_VALUE_BYTES {
+        if len <= limit {
             assert!(result.is_ok(), "{result:?}");
         } else {
             assert!(
-                matches!(result, Err(Error::ValueTooLarge { len: got, max }) if got == len && max == MAX_VALUE_BYTES),
+                matches!(result, Err(Error::ValueTooLarge { len: got, max }) if got == len && max == limit),
                 "{result:?}"
             );
         }
+    }
+
+    /// Builds an Ethereum account value with an empty storage root field that is
+    /// `len` bytes long. Hashing stores it 32 bytes longer.
+    fn account_with_empty_root(len: usize) -> Vec<u8> {
+        let encode = |filler: usize| {
+            let mut stream = rlp::RlpStream::new_list(4);
+            stream.append(&1u64);
+            stream.append(&vec![0x11u8; filler].as_slice());
+            stream.append(&Vec::<u8>::new().as_slice());
+            stream.append(&[1u8; 32].as_slice());
+            stream.out().to_vec()
+        };
+        let filler = (0..len)
+            .rev()
+            .find(|&filler| encode(filler).len() <= len)
+            .expect("a short filler fits");
+        let value = encode(filler);
+        assert_eq!(value.len(), len, "no filler gives exactly {len} bytes");
+        value
+    }
+
+    /// The Ethereum limit applies to an account value as hashing stores it,
+    /// with its storage root filled in. An account that would be stored over
+    /// the limit is rejected, and one stored at the limit is accepted again
+    /// when another node proposes the stored value, as importing a proof does.
+    #[test]
+    fn account_limit_counts_the_stored_storage_root() {
+        let limit = max_value_bytes(EthHash::ALGORITHM);
+        let key = vec![0xAA; 32];
+
+        let db = TestDb::<EthHash>::new();
+        let too_long = account_with_empty_root(limit);
+        let result = db
+            .propose(vec![BatchOp::Put {
+                key: key.clone(),
+                value: too_long,
+            }])
+            .map(drop);
+        assert!(
+            matches!(result, Err(Error::ValueTooLarge { len, max }) if len == limit + 32 && max == limit),
+            "{result:?}"
+        );
+
+        db.propose(vec![BatchOp::Put {
+            key: key.clone(),
+            value: account_with_empty_root(limit - 32),
+        }])
+        .unwrap()
+        .commit()
+        .unwrap();
+        let root = db.root_hash().unwrap();
+        let stored = db.revision(root).unwrap().val(&key).unwrap().unwrap();
+        assert_eq!(stored.len(), limit);
+
+        let other = TestDb::<EthHash>::new();
+        other
+            .propose(vec![BatchOp::Put {
+                key,
+                value: stored.to_vec(),
+            }])
+            .expect("a value stored at the limit is accepted again")
+            .commit()
+            .unwrap();
     }
 
     /// A value at the limit is persisted even in the largest node that can hold
@@ -206,9 +272,10 @@ mod value_length {
     #[hash_mode]
     #[test]
     fn value_at_the_limit_survives_reopen<H: HashMode>() {
+        let limit = max_value_bytes(H::ALGORITHM);
         let db = TestDb::<H>::new();
         let branch_key = vec![0xAB; MAX_KEY_BYTES - 1];
-        let mut batch = vec![put(&branch_key, MAX_VALUE_BYTES)];
+        let mut batch = vec![put(&branch_key, limit)];
         batch.extend((0..BranchNode::MAX_CHILDREN as u8).map(|nibble| {
             let mut key = branch_key.clone();
             key.push(nibble << 4);
@@ -220,7 +287,7 @@ mod value_length {
         let root = db.root_hash().expect("the revision was persisted");
         let stored = db.revision(root).unwrap().val(&branch_key).unwrap();
         assert!(
-            stored.is_some_and(|value| *value == *vec![0xCD; MAX_VALUE_BYTES]),
+            stored.is_some_and(|value| *value == *vec![0xCD; limit]),
             "the value did not survive the reopen"
         );
     }
@@ -236,8 +303,11 @@ mod value_length {
         db.propose(vec![put(b"", 1)]).unwrap().commit().unwrap();
         let before = db.root_hash().unwrap();
 
-        let keys: Vec<Vec<u8>> = (0..50u8).flat_map(|i| [vec![i; 8], vec![i; 16]]).collect();
-        let batch: Vec<Op> = keys.iter().map(|key| put(key, MAX_VALUE_BYTES)).collect();
+        let limit = max_value_bytes(H::ALGORITHM);
+        // Enough values for more than two pages under either limit.
+        let pairs: u8 = if H::ALGORITHM.is_ethereum() { 50 } else { 3 };
+        let keys: Vec<Vec<u8>> = (0..pairs).flat_map(|i| [vec![i; 8], vec![i; 16]]).collect();
+        let batch: Vec<Op> = keys.iter().map(|key| put(key, limit)).collect();
         db.propose(batch).unwrap().commit().unwrap();
         let after = db.root_hash().unwrap();
         let view = db.revision(after.clone()).unwrap();

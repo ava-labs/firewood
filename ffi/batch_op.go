@@ -23,7 +23,9 @@ type BatchOp struct {
 // Put creates a BatchOp that inserts or updates a key with a value.
 // The value may be empty (zero-length) to store an empty value, except under
 // [EthereumNodeHashing], which rejects the whole batch. A value longer than
-// 128 KiB also rejects the whole batch.
+// 128 KiB under [EthereumNodeHashing], or 4 MiB under [MerkleDBNodeHashing],
+// also rejects the whole batch. Under [EthereumNodeHashing] an account value
+// counts as stored, with its storage root filled in.
 func Put(key, value []byte) BatchOp {
 	return BatchOp{
 		tag:   C.BatchOp_Put,
