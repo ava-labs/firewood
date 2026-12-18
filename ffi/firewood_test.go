@@ -2149,11 +2149,15 @@ func TestUpdateEnforcesKeyLengthLimit(t *testing.T) {
 
 // TestUpdateEnforcesValueLengthLimit checks that a value at the limit is
 // applied and a value one byte over is refused with the limit in the message.
+// The limit is 128 KiB under Ethereum hashing and 4 MiB under MerkleDB.
 func TestUpdateEnforcesValueLengthLimit(t *testing.T) {
 	r := require.New(t)
 	db := newTestDatabase(t)
 
-	const limit = 8 << 20
+	limit := 4 << 20
+	if selectedNodeHashAlgorithm == EthereumNodeHashing {
+		limit = 128 << 10
+	}
 	atLimit := make([]byte, limit)
 	_, err := db.Update([]BatchOp{Put([]byte("k"), atLimit)})
 	r.NoError(err)
@@ -2162,5 +2166,5 @@ func TestUpdateEnforcesValueLengthLimit(t *testing.T) {
 	r.Len(got, limit)
 
 	_, err = db.Update([]BatchOp{Put([]byte("k"), make([]byte, limit+1))})
-	r.ErrorContains(err, "value of 8388609 bytes exceeds the supported maximum of 8388608 bytes")
+	r.ErrorContains(err, fmt.Sprintf("value of %d bytes exceeds the supported maximum of %d bytes", limit+1, limit))
 }

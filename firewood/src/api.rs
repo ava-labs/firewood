@@ -5,7 +5,6 @@ use std::fmt::Debug;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-use firewood_storage::AreaIndex;
 use firewood_storage::FileIoError;
 use firewood_storage::HashMode;
 use firewood_storage::NodeHashAlgorithm;
@@ -68,13 +67,38 @@ pub type FrozenProof = Proof<Box<[ProofNode]>>;
 /// node agrees on which keys and proofs are valid.
 pub const MAX_KEY_BYTES: usize = 1024;
 
-/// The longest value firewood accepts, in bytes.
+/// The longest value firewood accepts under the Ethereum hash scheme, in
+/// bytes, as hashing stores it.
 ///
-/// A node is stored in one area, so a value can only be persisted if its whole
-/// node fits in the largest area. Everything else in a node, its partial path
-/// and its children, takes a few KiB at most. Half the largest area leaves far
-/// more room than that.
-pub const MAX_VALUE_BYTES: usize = (AreaIndex::MAX_AREA_SIZE / 2) as usize;
+/// A value has to fit in a proof so that a peer can sync it.
+/// [`PROOF_GENERATION_BUDGET`] leaves 1 MiB for the two boundary proofs, and
+/// under the Ethereum hash scheme each of them carries the value of every node
+/// on its path. An account and a storage slot under it make that four values,
+/// which take half of the 1 MiB at this limit. More values at this size on one
+/// path can still go over, so the limit does not promise that every accepted
+/// value can be synced. An account trie has at most two values on a path.
+///
+/// Hashing rewrites the storage root field of an account to its 32-byte root,
+/// so the limit applies to the account value after that rewrite. A value that
+/// another node stores is then accepted again when a proof carries it.
+pub const MAX_ETH_VALUE_BYTES: usize = 128 * 1024;
+
+/// The longest value firewood accepts under the MerkleDB hash scheme, in bytes.
+///
+/// A MerkleDB boundary proof carries the hash of a value longer than 32 bytes
+/// rather than the value, so a value here only has to fit in a proof by itself.
+/// One value alone fits under the proof body cap up to about 5.8 MiB, and this
+/// limit leaves 2 MiB of that for its key and the boundary proofs.
+pub const MAX_MERKLEDB_VALUE_BYTES: usize = 4 * 1024 * 1024;
+
+/// Returns the longest value firewood accepts under `algorithm`, in bytes.
+#[must_use]
+pub const fn max_value_bytes(algorithm: NodeHashAlgorithm) -> usize {
+    match algorithm {
+        NodeHashAlgorithm::Ethereum => MAX_ETH_VALUE_BYTES,
+        NodeHashAlgorithm::MerkleDB => MAX_MERKLEDB_VALUE_BYTES,
+    }
+}
 
 /// Byte budget for the items in a generated range or change proof, counted as
 /// the proof body encodes them. Generation stops before the item that would
@@ -91,8 +115,8 @@ pub const MAX_PROOF_ITEMS: usize = 1 << 16;
 
 /// Rejects a batch operation that no proposal path may apply: a key or prefix
 /// longer than [`MAX_KEY_BYTES`], a `Put` with a value longer than
-/// [`MAX_VALUE_BYTES`], or, under the Ethereum hash scheme, a `Put` with an
-/// empty value, which that scheme hashes the same as no value.
+/// [`max_value_bytes`] for the hash scheme, or, under the Ethereum hash scheme,
+/// a `Put` with an empty value, which that scheme hashes the same as no value.
 pub(crate) fn check_batch_op<H: HashMode>(
     op: &BatchOp<impl KeyType, impl ValueType>,
 ) -> Result<(), CreateProposalError> {
@@ -104,18 +128,36 @@ pub(crate) fn check_batch_op<H: HashMode>(
         });
     }
     if let BatchOp::Put { value, .. } = op {
-        let len = value.as_ref().len();
-        if len > MAX_VALUE_BYTES {
-            return Err(CreateProposalError::ValueTooLarge {
-                len,
-                max: MAX_VALUE_BYTES,
-            });
+        let value = value.as_ref();
+        let max = max_value_bytes(H::ALGORITHM);
+        let len = stored_value_len::<H>(op.key().as_ref(), value);
+        if len > max {
+            return Err(CreateProposalError::ValueTooLarge { len, max });
         }
         if len == 0 && H::ALGORITHM.is_ethereum() {
             return Err(CreateProposalError::EmptyValue);
         }
     }
     Ok(())
+}
+
+/// Most bytes the storage root rewrite can add to an account value. An empty
+/// field becomes a 32-byte string, and the list header can grow by one byte.
+const ACCOUNT_ROOT_REWRITE_GROWTH: usize = 33;
+
+/// Returns the length of `value` once hashing stores it. Under the Ethereum
+/// hash scheme an account value gets its storage root field rewritten to a
+/// 32-byte root, which can lengthen it. Only a value near the limit is
+/// rebuilt to measure that.
+fn stored_value_len<H: HashMode>(key: &[u8], value: &[u8]) -> usize {
+    let len = value.len();
+    if !H::ALGORITHM.is_ethereum()
+        || key.len() != crate::proofs::eth::ACCOUNT_DEPTH_NIBBLES / 2
+        || len.saturating_add(ACCOUNT_ROOT_REWRITE_GROWTH) <= MAX_ETH_VALUE_BYTES
+    {
+        return len;
+    }
+    firewood_storage::replace_list_field(value, 2, &[0; 32]).map_or(len, |stored| stored.len())
 }
 
 /// Errors returned through the API
@@ -263,7 +305,8 @@ pub enum Error {
     #[error("key of {len} bytes exceeds the supported maximum of {max} bytes")]
     KeyTooLong { len: usize, max: usize },
 
-    /// A value in a proposed batch is longer than [`MAX_VALUE_BYTES`].
+    /// A value in a proposed batch is longer than [`max_value_bytes`] for the
+    /// hash scheme, measured as hashing stores it.
     #[error("value of {len} bytes exceeds the supported maximum of {max} bytes")]
     ValueTooLarge { len: usize, max: usize },
 

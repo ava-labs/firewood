@@ -403,7 +403,7 @@ impl ParallelMerkle {
     /// `CreateProposalError::KeyTooLong` if an operation's key is longer than
     /// [`MAX_KEY_BYTES`](crate::api::MAX_KEY_BYTES), a
     /// `CreateProposalError::ValueTooLarge` if a `Put` carries a value longer than
-    /// [`MAX_VALUE_BYTES`](crate::api::MAX_VALUE_BYTES), and a
+    /// [`max_value_bytes`](crate::api::max_value_bytes) for the hash scheme, and a
     /// `CreateProposalError::EmptyValue` if a `Put` carries an empty value under the
     /// Ethereum hash scheme.
     pub fn apply<H: HashMode>(
