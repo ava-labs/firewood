@@ -510,6 +510,14 @@ impl NodeStoreHeader {
         self.flags.head_has_footer()
     }
 
+    /// Makes the header look as if a `firewood-v1-hfix` database wrote it.
+    #[cfg(test)]
+    pub(crate) const fn downgrade_to_v1(&mut self) {
+        self.version = Version::from_static(b"firewood-v1-hfix");
+        self.flags = HeaderFlags(0);
+        self.last_seq = None;
+    }
+
     /// Sets the head-has-footer flag without a `last_seq`, as only a corrupt
     /// header can.
     #[cfg(test)]
