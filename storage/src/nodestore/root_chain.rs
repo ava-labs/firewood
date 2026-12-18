@@ -30,6 +30,7 @@ use crate::Child;
 use crate::FileIoError;
 use crate::HashMode;
 use crate::HashType;
+use crate::MaybePersistedNode;
 use crate::Path;
 use crate::ReadableStorage;
 use crate::SharedNode;
@@ -225,8 +226,14 @@ impl<T, S: ReadableStorage, H: HashMode> NodeStore<T, S, H> {
 
 impl<S: ReadableStorage, H: HashMode> NodeStore<Committed, S, H> {
     /// Rebuilds up to `max_revisions - 1` revisions linked from this head, the
-    /// revision at `header.root_address()`, oldest first and with empty deleted
-    /// lists.
+    /// revision at `header.root_address()`, oldest first.
+    ///
+    /// Each revision, the head included, records the next older recovered
+    /// root as deleted, so reaping it frees the root it replaced. The other
+    /// nodes it replaced are not on disk and leak. The oldest recovered
+    /// revision records nothing: its prior root may have expired, and a
+    /// revision between the two that was never persisted may already have
+    /// freed it.
     ///
     /// If the head's footer can't be read, its `expired` is unknown, so this
     /// clears the header's footer flag and the next root starts a new chain.
@@ -249,12 +256,22 @@ impl<S: ReadableStorage, H: HashMode> NodeStore<Committed, S, H> {
             }
             None => header.set_head_footer_seq(None),
         }
-        chain
+        let tracking = self.deleted_node_tracking.is_enabled();
+        let deleted = |replaced: Option<LinearAddress>| -> Box<[MaybePersistedNode]> {
+            replaced
+                .filter(|_| tracking)
+                .map(MaybePersistedNode::from)
+                .into_iter()
+                .collect()
+        };
+        let mut replaced = None;
+        let older = chain
             .older
             .into_iter()
             .rev()
             .map(|(addr, hash, seq)| NodeStore {
                 kind: Committed {
+                    deleted: deleted(replaced.replace(addr)),
                     root: Some(Child::AddressWithHash(addr, hash)),
                     persisted_seq: seq.into(),
                     ..Committed::default()
@@ -264,7 +281,9 @@ impl<S: ReadableStorage, H: HashMode> NodeStore<Committed, S, H> {
                 deleted_node_tracking: self.deleted_node_tracking,
                 _hash_mode: std::marker::PhantomData,
             })
-            .collect()
+            .collect();
+        self.kind.deleted = deleted(replaced);
+        older
     }
 }
 
@@ -437,6 +456,27 @@ mod tests {
                 })
                 .collect()
         }
+        /// Recovers like [`Self::recover`], returning the root each revision
+        /// frees when reaped, oldest first and ending with the head.
+        fn recover_replaced(&mut self, max_revisions: usize) -> Vec<Option<LinearAddress>> {
+            fn replaced<H: HashMode>(
+                revision: &NodeStore<Committed, MemStore, H>,
+            ) -> Option<LinearAddress> {
+                match &*revision.kind.deleted {
+                    [] => None,
+                    [node] => node.as_linear_address(),
+                    nodes => panic!("expected at most one deleted root, found {nodes:?}"),
+                }
+            }
+            let older = self
+                .head
+                .recover_prior_revisions(&mut self.header, max_revisions);
+            older
+                .iter()
+                .map(replaced)
+                .chain([replaced(&self.head)])
+                .collect()
+        }
     }
 
     #[hash_mode]
@@ -448,6 +488,57 @@ mod tests {
         assert_eq!(recovered, chain.roots[..3]);
         assert_eq!(chain.head.persisted_seq(), Some(seq(4)));
         assert_eq!(chain.head.expired(), None);
+    }
+
+    fn root_addrs<H>(chain: &Chain<H>) -> Vec<LinearAddress> {
+        chain.roots.iter().map(|&(root, _, _)| root).collect()
+    }
+
+    #[hash_mode]
+    #[test]
+    fn each_recovered_revision_frees_the_root_it_replaced<H: HashMode>() {
+        let mut chain = Chain::<H>::new(4, None);
+        let roots = root_addrs(&chain);
+
+        assert_eq!(
+            chain.recover_replaced(usize::MAX),
+            [None, Some(roots[0]), Some(roots[1]), Some(roots[2])]
+        );
+    }
+
+    /// The oldest recovered revision frees nothing, whatever ended the walk.
+    #[hash_mode]
+    #[test_case(Some(seq(1)), usize::MAX; "expired prior")]
+    #[test_case(None, 3; "revision limit")]
+    fn oldest_recovered_revision_frees_nothing<H: HashMode>(
+        expired: Option<NonZeroU64>,
+        max_revisions: usize,
+    ) {
+        let mut chain = Chain::<H>::new(4, expired);
+        let roots = root_addrs(&chain);
+
+        assert_eq!(
+            chain.recover_replaced(max_revisions),
+            [None, Some(roots[1]), Some(roots[2])]
+        );
+    }
+
+    /// A head whose link leads to a reused area frees nothing.
+    #[test]
+    fn head_frees_nothing_past_a_broken_link() {
+        let mut chain = Chain::<MerkleDbHash>::new(2, None);
+        let (root, _, _) = chain.roots[0];
+        chain.write_footer(
+            chain.head_addr(),
+            RootFooter {
+                seq: seq(3),
+                prior: Some(root),
+                expired: None,
+            },
+        );
+        chain.header.set_head_footer_seq(Some(seq(3)));
+
+        assert_eq!(chain.recover_replaced(usize::MAX), [None]);
     }
 
     /// A caller that persists roots directly, without numbering anything, gets
