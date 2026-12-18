@@ -2704,6 +2704,30 @@ mod test {
         assert!(open(tmpdir.path(), wrong_algorithm, DbConfig::builder().build()).is_err());
     }
 
+    /// A non-empty file with a short header is corrupt, not a fresh database,
+    /// so opening it must fail rather than overwrite it.
+    #[test]
+    fn test_open_rejects_truncated_header() {
+        let testdb = TestDb::<MerkleDbHash>::new();
+        testdb
+            .propose([(b"key", b"value")])
+            .unwrap()
+            .commit()
+            .unwrap();
+        let path = testdb.path().join(crate::manager::DB_FILE_NAME);
+        let mut testdb = testdb;
+        testdb.db.take().unwrap().close().unwrap();
+
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(16)
+            .unwrap();
+        assert!(Db::<MerkleDbHash>::new(testdb.path(), testdb.dbconfig.clone()).is_err());
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 16);
+    }
+
     #[hash_mode]
     #[test]
     fn test_backwards_compatible_magic_string<H: HashMode>() {
@@ -2732,7 +2756,7 @@ mod test {
 
         let mut version = [0_u8; 16];
         file.read_exact_at(&mut version, 0).unwrap();
-        assert_eq!(&version, b"firewood-v1-hfix");
+        assert_eq!(&version, b"firewood-v1.2\0\0\0");
 
         // overwrite the magic string to simulate an older version
         file.write_all_at(b"firewood 0.0.18\0", 0).unwrap();

@@ -38,8 +38,10 @@ use firewood_storage::MutableProposalNodeStore;
 use firewood_storage::MutableReconNodeStore;
 use firewood_storage::NodeStore;
 use firewood_storage::NodeStoreHeader;
+use firewood_storage::ReadableStorage as _;
 use firewood_storage::RootStore;
 use firewood_storage::TrieHash;
+use firewood_storage::logger::info;
 use firewood_storage::logger::trace;
 use firewood_storage::logger::warn;
 use nonzero_ext::nonzero;
@@ -233,17 +235,15 @@ impl<H: HashMode> RevisionManager<H> {
         fb.lock()?;
 
         let storage = Arc::new(fb);
-        let header = match NodeStoreHeader::read_from_storage(storage.as_ref(), H::ALGORITHM) {
-            Ok(header) => header,
-            Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => {
-                // An empty file is a new database. Its header is written
-                // before anything else, so a crash during the first persist
-                // leaves a file that opens as an empty database.
-                let header = NodeStoreHeader::new(H::ALGORITHM);
-                header.flush_to(storage.as_ref())?;
-                header
-            }
-            Err(err) => return Err(err.into()),
+        // Only an empty file is a fresh database; a short header is corrupt.
+        let mut header = if storage.size()? == 0 {
+            // The header is written before anything else, so a crash during
+            // the first persist leaves a file that opens as an empty database.
+            let header = NodeStoreHeader::new(H::ALGORITHM);
+            header.flush_to(storage.as_ref())?;
+            header
+        } else {
+            NodeStoreHeader::read_from_storage(storage.as_ref(), H::ALGORITHM)?
         };
 
         let deleted_node_tracking = if config.root_store {
@@ -251,11 +251,12 @@ impl<H: HashMode> RevisionManager<H> {
         } else {
             DeletedNodeTracking::Enabled
         };
-        let nodestore = Arc::new(NodeStore::open(
-            &header,
-            storage.clone(),
-            deleted_node_tracking,
-        )?);
+        let nodestore = NodeStore::open(&header, storage.clone(), deleted_node_tracking)?;
+        if header.upgrade_to_v1_2(nodestore.root_hash()) {
+            header.flush_to(storage.as_ref())?;
+            info!("upgraded database header to firewood-v1.2");
+        }
+        let nodestore = Arc::new(nodestore);
         let root_store = config
             .root_store
             .then(|| {
