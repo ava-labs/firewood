@@ -252,9 +252,9 @@ impl<H: HashMode> RevisionManager<H> {
             DeletedNodeTracking::Enabled
         };
         let nodestore = NodeStore::open(&header, storage.clone(), deleted_node_tracking)?;
-        if header.upgrade_to_v2(nodestore.root_hash()) {
+        if header.upgrade_to_v1_2(nodestore.root_hash()) {
             header.flush_to(storage.as_ref())?;
-            info!("upgraded database header to firewood-v2");
+            info!("upgraded database header to firewood-v1.2");
         }
         let nodestore = Arc::new(nodestore);
         let root_store = config
