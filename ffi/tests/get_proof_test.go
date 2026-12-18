@@ -307,6 +307,61 @@ func TestEthGetProofStorageInclusionAndExclusion(t *testing.T) {
 	}
 }
 
+// TestEthGetProofOnUnhashedReconstruction asks a reconstructed view for a proof
+// before anything has computed its root. The reconstruction changes the account
+// and adds a slot, so the nodes it touched have no hash yet.
+func TestEthGetProofOnUnhashedReconstruction(t *testing.T) {
+	r := require.New(t)
+
+	addr := common.HexToAddress("0x00000000000000000000000000000000000000d4")
+	slots := []slot{
+		{key: common.HexToHash("0x01"), val: common.HexToHash("0x1111")},
+		{key: common.HexToHash("0x02"), val: common.HexToHash("0x2222")},
+		{key: common.HexToHash("0x03"), val: common.HexToHash("0x3333")},
+	}
+	base := buildState(t, []accountSpec{{addr: addr, slots: slots[:2]}})
+	want := buildState(t, []accountSpec{{addr: addr, slots: slots}})
+	wantRoot := common.Hash(want.root)
+
+	accHash := crypto.Keccak256Hash(addr[:])
+	var wantAccount types.StateAccount
+	r.NoError(rlp.DecodeBytes(want.accountRLP[accHash], &wantAccount))
+
+	added := slots[2]
+	addedHash := crypto.Keccak256Hash(added.key[:])
+	addedVal, err := rlp.EncodeToBytes(added.val[:])
+	r.NoError(err)
+	batch := []ffi.BatchOp{
+		ffi.Put(accHash[:], want.accountRLP[accHash]),
+		ffi.Put(append(append([]byte{}, accHash[:]...), addedHash[:]...), addedVal),
+	}
+
+	rev, err := base.db.Revision(base.root)
+	r.NoError(err)
+	t.Cleanup(func() { r.NoError(rev.Drop()) })
+	recon, err := rev.Reconstruct(batch)
+	r.NoError(err)
+	t.Cleanup(func() { r.NoError(recon.Drop()) })
+
+	slotHashes := make([][]byte, len(slots))
+	for i, s := range slots {
+		h := crypto.Keccak256Hash(s.key[:])
+		slotHashes[i] = h[:]
+	}
+	proof, err := recon.EthGetProof(accHash[:], slotHashes)
+	r.NoError(err)
+
+	r.Equal(want.accountRLP[accHash], verifyProof(t, wantRoot, accHash[:], proof.AccountProof))
+	r.Equal(wantAccount.Root, common.Hash(proof.StorageHash))
+	r.Len(proof.StorageProof, len(slots))
+	for i, s := range slots {
+		expectedVal, err := rlp.EncodeToBytes(s.val[:])
+		r.NoError(err)
+		r.Equal(expectedVal, verifyProof(t, wantAccount.Root, slotHashes[i], proof.StorageProof[i].Proof))
+	}
+	r.Equal(want.root, recon.Root())
+}
+
 // findSlotsSharingFirstNibble returns n storage slots whose trie keys
 // (keccak256 of the slot key) all share the same first nibble, with distinct
 // non-zero values. Firewood path-compresses such slots beneath a single
