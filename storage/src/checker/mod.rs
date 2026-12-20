@@ -155,6 +155,18 @@ impl Default for FreeListsStats {
     }
 }
 
+impl FreeListsStats {
+    /// Counts one free area of `area_size` bytes at `addr`, which must lie
+    /// within the database.
+    fn record_area(&mut self, addr: LinearAddress, area_size: u64) {
+        let area_count = self.area_counts.entry(area_size).or_insert(0);
+        *area_count = area_count.saturating_add(1);
+        if extra_read_pages(addr, area_size).expect("the area is within the database") > 0 {
+            self.area_extra_unaligned_page = self.area_extra_unaligned_page.saturating_add(1);
+        }
+    }
+}
+
 struct SubTrieMetadata {
     root_address: LinearAddress,
     root_hash: HashType,
@@ -523,9 +535,7 @@ where
         visited: &mut LinearAddressRangeSet,
         progress_bar: Option<&ProgressBar>,
     ) -> (FreeListsStats, Vec<CheckerError>) {
-        let mut area_counts: BTreeMap<u64, u64> =
-            area_size_iter().map(|(_, size)| (size, 0)).collect();
-        let mut area_extra_unaligned_page = 0u64;
+        let mut stats = FreeListsStats::default();
         let mut errors = Vec::new();
 
         let mut free_list_iter = self.free_list_iter(free_lists, AreaIndex::MIN);
@@ -576,30 +586,10 @@ where
             }
             update_progress_bar(progress_bar, visited);
 
-            // collect the free list stats
-            {
-                // collect the free lists area distribution
-                let area_count = area_counts
-                    .get_mut(&area_size)
-                    .expect("area size is initialized when free_list_stats is created");
-                *area_count = area_count.saturating_add(1);
-                // collect the multi-page area count
-                if extra_read_pages(addr, area_size)
-                    .expect("impossible since we checked in visited.insert_area()")
-                    > 0
-                {
-                    area_extra_unaligned_page = area_extra_unaligned_page.saturating_add(1);
-                }
-            }
+            stats.record_area(addr, area_size);
         }
 
-        (
-            FreeListsStats {
-                area_counts,
-                area_extra_unaligned_page,
-            },
-            errors,
-        )
+        (stats, errors)
     }
 }
 
@@ -618,9 +608,17 @@ impl<S: WritableStorage, H: HashMode> NodeStore<Committed, S, H> {
     /// Given a check report, fixes any errors found.
     /// Returns a report of the fix operation.
     ///
+    /// Leaked areas go back to the free lists only if every other error was
+    /// fixed. A node the checker could not read hides the nodes below it, so
+    /// they look leaked while the trie still uses them. They are also kept if
+    /// this nodestore was opened with [`DeletedNodeTracking::Disabled`],
+    /// because areas the latest revision doesn't reach then hold history.
+    ///
     /// # Errors
     ///
     /// Returns a [`FileIoError`] if a mutable proposal cannot be created from the current nodestore.
+    ///
+    /// [`DeletedNodeTracking::Disabled`]: crate::DeletedNodeTracking::Disabled
     pub fn fix(
         self: &Arc<Self>,
         header: &mut NodeStoreHeader,
@@ -636,6 +634,8 @@ impl<S: WritableStorage, H: HashMode> MutableProposalNodeStore<S, H> {
     fn fix(&mut self, header: &mut NodeStoreHeader, check_report: CheckerReport) -> FixReport {
         let mut fixed = Vec::new();
         let mut unfixable = Vec::new();
+        let mut db_stats = check_report.db_stats;
+        let mut leaks = None;
 
         for error in check_report.errors {
             match error.parent() {
@@ -651,12 +651,8 @@ impl<S: WritableStorage, H: HashMode> MutableProposalNodeStore<S, H> {
                     }
                 }
                 None => {
-                    if let CheckerError::AreaLeaks(ranges) = &error {
-                        {
-                            let _leaked_areas = self.split_all_leaked_ranges(ranges, None);
-                            // TODO(#2048): add _leaked_areas to the free list
-                        }
-                        unfixable.push((error, None));
+                    if let CheckerError::AreaLeaks(ranges) = error {
+                        leaks = Some(ranges);
                     } else {
                         unfixable.push((error, None));
                     }
@@ -664,10 +660,30 @@ impl<S: WritableStorage, H: HashMode> MutableProposalNodeStore<S, H> {
             }
         }
 
+        if let Some(ranges) = leaks {
+            let result = if unfixable.is_empty() && self.deleted_node_tracking().is_enabled() {
+                let mut stats = db_stats.free_list_stats.clone();
+                let areas = self
+                    .split_all_leaked_ranges(&ranges, None)
+                    .inspect(|&(addr, index)| stats.record_area(addr, index.size()));
+                self.free_areas(header, areas)
+                    .map(|()| db_stats.free_list_stats = stats)
+                    .map_err(Some)
+            } else {
+                warn!("Not reclaiming leaked areas, they may still be in use");
+                Err(None)
+            };
+            let error = CheckerError::AreaLeaks(ranges);
+            match result {
+                Ok(()) => fixed.push(error),
+                Err(e) => unfixable.push((error, e)),
+            }
+        }
+
         FixReport {
             fixed,
             unfixable,
-            db_stats: check_report.db_stats,
+            db_stats,
         }
     }
 }
@@ -1346,6 +1362,139 @@ mod test {
         let (_, free_list_errors) =
             nodestore.visit_freelist(on_disk_header.free_lists(), &mut visited, None);
         assert_eq!(free_list_errors, vec![]);
+    }
+
+    /// Writes the trie of [`gen_test_trie`], then four 128-byte areas. The free
+    /// list holds the first, whose next pointer is out of bounds. Nothing
+    /// references the other three.
+    #[expect(clippy::arithmetic_side_effects)]
+    fn gen_test_leaks<H: HashMode>(
+        storage: &Arc<MemStore>,
+        deleted_node_tracking: DeletedNodeTracking,
+    ) -> (
+        Arc<CommittedNodeStore<MemStore, H>>,
+        NodeStoreHeader,
+        TestTrie,
+    ) {
+        const AREA_INDEX: AreaIndex = area_index!(4); // 128
+        let empty: CommittedNodeStore<_, H> =
+            NodeStore::new_empty_committed(storage.clone(), deleted_node_tracking);
+        let test_trie = gen_test_trie(&empty);
+
+        let start = test_trie.high_watermark;
+        let size = start + 4 * AREA_INDEX.size();
+        test_write_free_area(&empty, LinearAddress::new(size), AREA_INDEX, start);
+        for i in 1..4 {
+            test_write_free_area(&empty, None, AREA_INDEX, start + i * AREA_INDEX.size());
+        }
+        let mut free_lists = FreeLists::default();
+        free_lists[AREA_INDEX] = LinearAddress::new(start);
+
+        let root_hash = test_trie.root_hash.clone().into_triehash();
+        let root = Some((test_trie.root_address, root_hash));
+        let header = test_write_header(&empty, size, root, free_lists);
+        let nodestore = NodeStore::open(&header, storage.clone(), deleted_node_tracking).unwrap();
+        (Arc::new(nodestore), header, test_trie)
+    }
+
+    fn check<H: HashMode>(
+        nodestore: &CommittedNodeStore<MemStore, H>,
+        header: &NodeStoreHeader,
+    ) -> CheckerReport {
+        let opt = CheckOpt {
+            hash_check: true,
+            progress_bar: None,
+        };
+        nodestore.check(header, opt)
+    }
+
+    fn contents(storage: &MemStore) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut storage.stream_from(0).unwrap(), &mut bytes).unwrap();
+        bytes
+    }
+
+    #[hash_mode]
+    #[test]
+    fn fix_reclaims_leaked_areas<H: HashMode>() {
+        let storage = Arc::new(MemStore::new(Vec::new()));
+        let (nodestore, mut header, test_trie) =
+            gen_test_leaks::<H>(&storage, DeletedNodeTracking::Enabled);
+
+        let report = check(&nodestore, &header);
+        assert!(
+            matches!(
+                report.errors.as_slice(),
+                [
+                    CheckerError::IO { .. } | CheckerError::AreaOutOfBounds { .. },
+                    CheckerError::AreaLeaks(_)
+                ]
+            ),
+            "{:?}",
+            report.errors
+        );
+        let fix_report = nodestore.fix(&mut header, report).unwrap();
+        assert_eq!(fix_report.fixed.len(), 2);
+        assert_eq!(fix_report.unfixable.len(), 0);
+
+        // The header on disk lists all four areas, and the trie is intact.
+        let on_disk = NodeStoreHeader::read_from_storage(storage.as_ref(), H::ALGORITHM).unwrap();
+        assert_eq!(on_disk, header);
+        let report = check(&nodestore, &on_disk);
+        assert_eq!(report.errors, vec![]);
+        assert_eq!(report.db_stats.trie_stats, test_trie.stats);
+        let free_list_stats = report.db_stats.free_list_stats;
+        assert_eq!(free_list_stats.area_counts[&128], 4);
+        assert_eq!(free_list_stats, fix_report.db_stats.free_list_stats);
+    }
+
+    /// The trie reaches its only leaf through the branch, so the leaf looks
+    /// leaked when the branch can't be read.
+    #[hash_mode]
+    #[test]
+    fn fix_keeps_leaked_areas_after_a_trie_error<H: HashMode>() {
+        let storage = Arc::new(MemStore::new(Vec::new()));
+        let (nodestore, mut header, test_trie) =
+            gen_test_leaks::<H>(&storage, DeletedNodeTracking::Enabled);
+        let (leaf_addr, branch_addr) = (test_trie.nodes[0].1, test_trie.nodes[1].1);
+        storage.write(branch_addr.get(), &[u8::MAX]).unwrap();
+
+        let report = check(&nodestore, &header);
+        let Some(CheckerError::AreaLeaks(leaks)) = report.errors.last() else {
+            panic!("expected leaked areas, got {:?}", report.errors);
+        };
+        assert!(leaks.contains(leaf_addr));
+
+        let leaf = nodestore.read_node(leaf_addr).unwrap();
+        let fix_report = nodestore.fix(&mut header, report).unwrap();
+        assert!(matches!(
+            fix_report.unfixable.as_slice(),
+            [
+                (CheckerError::IO { .. }, None),
+                (CheckerError::AreaLeaks(_), None)
+            ]
+        ));
+        assert_eq!(nodestore.read_node(leaf_addr).unwrap(), leaf);
+    }
+
+    #[hash_mode]
+    #[test]
+    fn fix_keeps_leaked_areas_without_deleted_node_tracking<H: HashMode>() {
+        let storage = Arc::new(MemStore::new(Vec::new()));
+        let (nodestore, mut header, _) =
+            gen_test_leaks::<H>(&storage, DeletedNodeTracking::Disabled);
+
+        let mut report = check(&nodestore, &header);
+        report
+            .errors
+            .retain(|error| matches!(error, CheckerError::AreaLeaks(_)));
+        let before = contents(&storage);
+        let fix_report = nodestore.fix(&mut header, report).unwrap();
+        assert!(matches!(
+            fix_report.unfixable.as_slice(),
+            [(CheckerError::AreaLeaks(_), None)]
+        ));
+        assert_eq!(contents(&storage), before);
     }
 
     #[hash_mode]
