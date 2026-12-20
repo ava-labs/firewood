@@ -1587,6 +1587,10 @@ impl<T, S: ReadableStorage, H: HashMode> NodeStore<T, S, H>
 where
     NodeStore<T, S, H>: NodeReader,
 {
+    pub(crate) const fn deleted_node_tracking(&self) -> DeletedNodeTracking {
+        self.deleted_node_tracking
+    }
+
     // Find the area index and size of the stored area at the given address if the area is valid.
     pub(crate) fn read_leaked_area(
         &self,

@@ -434,17 +434,19 @@ impl<S: WritableStorage> NodeAllocator<'_, S> {
             .increment(area_size_index.size());
 
         // The area that contained the node is now free.
+        self.push_free_area(addr, area_size_index)
+    }
+
+    /// Writes a free area of size `index` at `addr` and makes it the head of
+    /// its free list. The new head reaches disk when the header does.
+    fn push_free_area(&mut self, addr: LinearAddress, index: AreaIndex) -> Result<(), FileIoError> {
+        let next = self.header.free_lists()[index];
         let mut stored_area_bytes = Vec::new();
-        FreeArea::new(self.header.free_lists()[area_size_index])
-            .as_bytes(area_size_index, &mut stored_area_bytes);
+        FreeArea::new(next).as_bytes(index, &mut stored_area_bytes);
 
         self.storage.write(addr.into(), &stored_area_bytes)?;
-
-        self.storage
-            .add_to_free_list_cache(addr, self.header.free_lists()[area_size_index]);
-
-        // The newly freed block is now the head of the free list.
-        self.header.free_lists_mut()[area_size_index] = Some(addr);
+        self.storage.add_to_free_list_cache(addr, next);
+        self.header.free_lists_mut()[index] = Some(addr);
 
         Ok(())
     }
@@ -661,6 +663,23 @@ impl<T, S: WritableStorage, H: crate::HashMode> NodeStore<T, S, H> {
                 Ok(())
             }
         }
+    }
+
+    /// Adds `areas` to their free lists. Nothing may reference them, because
+    /// their contents are overwritten.
+    ///
+    /// `header` is flushed after every area is written. If this stops before
+    /// that, the free lists on disk are unchanged.
+    pub(crate) fn free_areas(
+        &self,
+        header: &mut NodeStoreHeader,
+        areas: impl IntoIterator<Item = (LinearAddress, AreaIndex)>,
+    ) -> Result<(), FileIoError> {
+        let mut allocator = NodeAllocator::new(self.storage.as_ref(), header);
+        for (addr, index) in areas {
+            allocator.push_free_area(addr, index)?;
+        }
+        header.flush_to(self.storage.as_ref())
     }
 }
 

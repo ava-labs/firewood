@@ -2,6 +2,7 @@
 // See the file LICENSE.md for licensing terms.
 
 use std::collections::BTreeMap;
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -92,12 +93,12 @@ fn run_with_hash_mode<H: HashMode>(opts: &Options) -> Result<(), api::Error> {
     };
 
     let mut header = NodeStoreHeader::read_from_storage(storage.as_ref(), H::ALGORITHM)?;
-    // The checker never builds proposals, so this value is currently unused.
-    // Match how the database is normally run by checking if the RootStore directory exists.
-    let deleted_node_tracking = if opts.database.dbpath.join("root_store").is_dir() {
-        DeletedNodeTracking::Disabled
-    } else {
-        DeletedNodeTracking::Enabled
+    // An archive keeps its old revisions in areas the latest one doesn't reach,
+    // and `fix` must not reclaim those. Any `root_store` entry marks an archive,
+    // including a symlink whose target is not mounted.
+    let deleted_node_tracking = match opts.database.dbpath.join("root_store").symlink_metadata() {
+        Err(e) if e.kind() == ErrorKind::NotFound => DeletedNodeTracking::Enabled,
+        _ => DeletedNodeTracking::Disabled,
     };
     let nodestore: Arc<NodeStore<_, _, H>> =
         Arc::new(NodeStore::open(&header, storage, deleted_node_tracking)?);
