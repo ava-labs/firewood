@@ -2779,6 +2779,207 @@ fn test_range_proof_with_hashed_value_merkledb() {
     .unwrap();
 }
 
+/// Builds a MerkleDB range proof over `keys` and round-trips it through
+/// serialization, as a peer sends it. `long_key` gets a value that is sent as a
+/// hash, and every other key gets a short value. Asserts that `long_key`'s node
+/// carries a hash and that the honest proof verifies.
+fn round_tripped_proof(
+    keys: &[&[u8]],
+    start: &[u8],
+    end: &[u8],
+    long_key: &[u8],
+) -> (TrieHash, crate::api::FrozenRangeProof) {
+    let long_value = [0xab_u8; 32];
+    let merkle = init_merkle::<MerkleDbHash, _, _, _>(keys.iter().map(|&key| {
+        let value: &[u8] = if key == long_key { &long_value } else { b"v" };
+        (key, value)
+    }));
+    let root_hash = merkle.nodestore().root_hash().unwrap();
+    let proof = merkle.range_proof(Some(start), Some(end), None).unwrap();
+    let mut serialized = Vec::new();
+    proof
+        .write_to_vec(&mut serialized)
+        .expect("serialize proof");
+    let proof = crate::api::FrozenRangeProof::from_slice(&serialized).unwrap();
+
+    let long_key_node = proof
+        .start_proof()
+        .as_ref()
+        .iter()
+        .chain(proof.end_proof().as_ref())
+        .find(|node| {
+            node.key
+                .iter()
+                .map(|c| c.as_u8())
+                .eq(NibblesIterator::new(long_key))
+        })
+        .expect("`long_key` must be on an edge proof path");
+    assert!(
+        matches!(long_key_node.value_digest, Some(ValueDigest::Hash(_))),
+        "expected a Hash digest after the round trip, got {:?}",
+        long_key_node.value_digest
+    );
+    verify_range_proof(
+        Some(start),
+        Some(end),
+        &root_hash,
+        MerkleDbHash::ALGORITHM,
+        &proof,
+    )
+    .expect("the honest proof must verify");
+    (root_hash, proof)
+}
+
+/// Returns `proof` with `key_values` in place of its own.
+fn with_key_values(
+    proof: &crate::api::FrozenRangeProof,
+    key_values: KeyValuePairs,
+) -> crate::api::FrozenRangeProof {
+    crate::api::FrozenRangeProof::new(
+        crate::Proof::new(proof.start_proof().as_ref().into()),
+        crate::Proof::new(proof.end_proof().as_ref().into()),
+        key_values.into_boxed_slice(),
+        MerkleDbHash::ALGORITHM,
+    )
+}
+
+/// Returns `proof` without the key-value for `key`.
+fn without_key(proof: &crate::api::FrozenRangeProof, key: &[u8]) -> crate::api::FrozenRangeProof {
+    let key_values = proof
+        .key_values()
+        .iter()
+        .filter(|(k, _)| k.as_ref() != key)
+        .cloned()
+        .collect();
+    with_key_values(proof, key_values)
+}
+
+// Rejects a proof that omits an in-range key whose edge proof node carries a
+// hashed value. `ValueDigest::Hash` only arises in MerkleDB mode.
+#[test_case(&[b"\x05", b"\x10", b"\x10\x20", b"\x30"], b"\x08", b"\x10\x20", b"\x10"; "prefix of the end key")]
+#[test_case(&[b"\x12", b"\x30"], b"\x11", b"\x30", b"\x12"; "start proof diverges at the key")]
+#[test_case(&[b"\x12", b"\x30"], b"\x11", b"\x13", b"\x12"; "only key in the range")]
+#[test_case(&[b"\x10", b"\x20", b"\x20\x80\x00"], b"\x00", b"\x20\x80", b"\x20"; "ancestor of an end proof terminal past the end key")]
+fn test_hidden_hashed_value_on_edge_path_rejected_merkledb(
+    keys: &[&[u8]],
+    start: &[u8],
+    end: &[u8],
+    hidden: &[u8],
+) {
+    let (root_hash, proof) = round_tripped_proof(keys, start, end, hidden);
+    let forged = without_key(&proof, hidden);
+
+    let result = verify_range_proof(
+        Some(start),
+        Some(end),
+        &root_hash,
+        MerkleDbHash::ALGORITHM,
+        &forged,
+    );
+    assert!(
+        matches!(
+            result,
+            Err(crate::api::Error::ProofError(
+                ProofError::ProofNodeHasUnincludedValue
+            ))
+        ),
+        "expected ProofNodeHasUnincludedValue, got {result:?}"
+    );
+}
+
+// Accepts honest proofs whose hashed value sits on an edge path outside the range.
+#[test_case(&[b"\x10", b"\x20", b"\x20\x80\x00"], b"\x00", b"\x20\x80", b"\x20\x80\x00"; "end proof terminal past the end key")]
+#[test_case(&[b"\x05", b"\x1a"], b"\x10", b"\x15", b"\x1a"; "start proof terminal past the end key")]
+fn test_out_of_range_hashed_value_on_edge_path_accepted_merkledb(
+    keys: &[&[u8]],
+    start: &[u8],
+    end: &[u8],
+    long_key: &[u8],
+) {
+    drop(round_tripped_proof(keys, start, end, long_key));
+}
+
+// Rejects a proof whose value does not match the hashed value on its edge
+// proof node.
+#[test]
+fn test_mismatched_hashed_value_on_edge_path_rejected_merkledb() {
+    let (start, end): (&[u8], &[u8]) = (b"\x08", b"\x10\x20");
+    let (root_hash, proof) = round_tripped_proof(
+        &[b"\x05", b"\x10", b"\x10\x20", b"\x30"],
+        start,
+        end,
+        b"\x10",
+    );
+    let key_values = proof
+        .key_values()
+        .iter()
+        .map(|(k, v)| {
+            let v = if k.as_ref() == b"\x10" {
+                vec![0xcd_u8; 32].into_boxed_slice()
+            } else {
+                v.clone()
+            };
+            (k.clone(), v)
+        })
+        .collect();
+    let forged = with_key_values(&proof, key_values);
+
+    let result = verify_range_proof(
+        Some(start),
+        Some(end),
+        &root_hash,
+        MerkleDbHash::ALGORITHM,
+        &forged,
+    );
+    assert!(
+        matches!(
+            result,
+            Err(crate::api::Error::ProofError(
+                ProofError::ProofNodeValueMismatch
+            ))
+        ),
+        "expected ProofNodeValueMismatch, got {result:?}"
+    );
+}
+
+// `verify_range_proof_root_hash` alone rejects an in-range hashed node that
+// `key_values` omits.
+#[test]
+fn test_reconcile_rejects_in_range_hashed_value_merkledb() {
+    let (start, end): (&[u8], &[u8]) = (b"\x08", b"\x10\x20");
+    let (root_hash, proof) = round_tripped_proof(
+        &[b"\x05", b"\x10", b"\x10\x20", b"\x30"],
+        start,
+        end,
+        b"\x10",
+    );
+    let forged = without_key(&proof, b"\x10");
+    let all_proof_nodes: Box<[&ProofNode]> = forged
+        .start_proof()
+        .as_ref()
+        .iter()
+        .chain(forged.end_proof().as_ref())
+        .collect();
+    let last_kv = forged.key_values().last().map(|(k, _)| k.as_ref());
+    let right_boundary = crate::merkle::right_edge(forged.end_proof().as_ref(), last_kv, Some(end));
+
+    let result = crate::merkle::verify_range_proof_root_hash::<_, MerkleDbHash>(
+        &all_proof_nodes,
+        forged.key_values(),
+        &forged,
+        Some(start),
+        right_boundary,
+        &root_hash,
+    );
+    assert!(
+        matches!(
+            result,
+            Err(crate::api::Error::ProofError(ProofError::UnexpectedValue))
+        ),
+        "expected UnexpectedValue, got {result:?}"
+    );
+}
+
 /// Regression test: empty range proof with a Hash digest at an out-of-range
 /// proof node. The proving trie has no value at that position (no key-value
 /// pairs inserted). The Hash proof node is out of range, so its value
