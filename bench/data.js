@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797923851117,
+  "lastUpdate": 1798009343702,
   "repoUrl": "https://github.com/ava-labs/firewood",
   "entries": {
     "C-Chain Reexecution with Firewood": [
@@ -12407,6 +12407,53 @@ window.BENCHMARK_DATA = {
           {
             "name": "BenchmarkReexecuteRange/[40000001,41000000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - block_accept_ms/ggas",
             "value": 6188.714206411361,
+            "unit": "block_accept_ms/ggas"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Neeraj",
+            "username": "Indian-boult",
+            "email": "64060864+Indian-boult@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "d6faaa6ac0bf64c6e7fa4b60fc7744d94c0cec5e",
+          "message": "fix(manager): write the header when a new database is created (#2508)\n\n## Why this should be merged\n\nA new database writes its header only after its first persist. That\npersist writes the free lists at offset 32 and the nodes after the\nheader area, then the header. A process that stops between those writes\nleaves a file longer than the header with zeros where the version string\ngoes, and every later open fails.\n\n```text\nDatabase cannot be opened due to incompatible version: \"\" ... NodeStoreHeader::validate\n```\n\nNothing was committed to disk yet, so no data is lost, but the node\ncannot restart until someone deletes the file. For avalanchego that\nmeans a crash during the first commit of a new node.\n\n## How this works\n\nWhen the file is empty, the open writes the new header right away, as\nthe truncate path already does. Every later write lands after a valid\nheader, so a crash at any point of the first persist leaves a file that\nopens as an empty database.\n\n#2491 changes the same part of the open path and refuses any non-empty\nfile without a full header. With this change a new file is never in that\nstate, except during the one header write itself. I can rebase onto\n#2491 in whichever order suits.\n\n## How this was tested\n\nTwo new tests in `db/tests/first_persist_crash.rs` run in both hash\nmodes. Each copies the file as a new database leaves it and opens the\ncopy as a crash would leave it.\n\n- Extended past the header, as the first node writes leave it. On main\nthe open fails with the error above. With the fix it opens as an empty\ndatabase and accepts a commit.\n- Cut after the 216 bytes of the first free-list write. Main opens this\nthrough its end-of-file fallback, and the test keeps that true. #2491\nrefuses it as a short header unless its new empty-file branch writes the\nheader too.\n\nI found this by logging every write to the file in order and rebuilding\nthe file after each prefix of those writes. That covered about 92,000\ncrash points across both hash modes, persistence gaps 1 to 8 and values\nup to 9 KiB, including points during persists, reaps and close. Each\nrebuilt file had to open, pass `check` with hashes apart from area\nleaks, and hold exactly the keys of a committed revision. This was the\nonly failure.\n\n## Breaking Changes\n\nNone.",
+          "timestamp": "2026-12-17T17:03:18Z",
+          "url": "https://github.com/ava-labs/firewood/commit/d6faaa6ac0bf64c6e7fa4b60fc7744d94c0cec5e"
+        },
+        "date": 1798009342557,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "BenchmarkReexecuteRange/[33000001,33500000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - mgas/s",
+            "value": 168.61279720728865,
+            "unit": "mgas/s"
+          },
+          {
+            "name": "BenchmarkReexecuteRange/[33000001,33500000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - ms/ggas",
+            "value": 5930.747941810272,
+            "unit": "ms/ggas"
+          },
+          {
+            "name": "BenchmarkReexecuteRange/[33000001,33500000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - block_parse_ms/ggas",
+            "value": 70.62177879076367,
+            "unit": "block_parse_ms/ggas"
+          },
+          {
+            "name": "BenchmarkReexecuteRange/[33000001,33500000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - block_verify_ms/ggas",
+            "value": 3.3631134815924537,
+            "unit": "block_verify_ms/ggas"
+          },
+          {
+            "name": "BenchmarkReexecuteRange/[33000001,33500000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - block_accept_ms/ggas",
+            "value": 5853.984210376131,
             "unit": "block_accept_ms/ggas"
           }
         ]
