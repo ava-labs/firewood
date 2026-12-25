@@ -20,6 +20,7 @@ pub mod insert;
 pub mod key;
 #[cfg(feature = "launch")]
 pub mod launch;
+pub mod proof;
 pub mod replay;
 pub mod root;
 
@@ -89,6 +90,8 @@ enum Commands {
     Import(import::Options),
     /// Display key/value trie root hash
     Root(root::Options),
+    /// Print a proof for a key
+    Proof(proof::Options),
     /// Dump contents of key/value store
     Dump(dump::Options),
     /// Produce a dot file of the database
@@ -116,6 +119,7 @@ fn main() -> Result<(), api::Error> {
         Commands::Delete(opts) => delete::run(opts),
         Commands::Import(opts) => import::run(opts),
         Commands::Root(opts) => root::run(opts),
+        Commands::Proof(opts) => proof::run(opts),
         Commands::Dump(opts) => dump::run(opts),
         Commands::Graph(opts) => graph::run(opts),
         Commands::Check(opts) => check::run(opts),
