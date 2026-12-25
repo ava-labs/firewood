@@ -21,6 +21,7 @@ To use
 * `fwdctl insert`: Insert a key/value pair into the generic key/value store.
 * `fwdctl delete`: Delete a key/value pair from the database.
 * `fwdctl root`: Get the root hash of the key/value trie.
+* `fwdctl proof key`: Print a proof for a key, whether the key is present or absent.
 * `fwdctl dump`: Dump the contents of the key/value store.
 * `fwdctl import`: Import key/value pairs into an existing database.
 * `fwdctl replay`: Replay recorded operations against an existing database.
@@ -102,4 +103,13 @@ fwdctl insert KEY VALUE
 ```sh
 # Delete a key from the database, along with the associated value.
 fwdctl delete KEY
+```
+
+* fwdctl proof key KEY
+
+```sh
+# Print the proof for a key against the current root. The proof is verified
+# before it is printed. Key modes (--hex, --account, --storage) work as in get.
+fwdctl proof key KEY
+fwdctl proof key --hex 79656172
 ```
