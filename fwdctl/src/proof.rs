@@ -2,10 +2,12 @@
 // See the file LICENSE.md for licensing terms.
 
 use clap::Args;
-use clap::Subcommand;
+use firewood::ProofError;
 use firewood::api;
 use firewood::db::DbConfig;
 use firewood::open;
+use firewood_storage::PartialPath;
+use firewood_storage::TriePath;
 use firewood_storage::ValueDigest;
 
 use crate::DatabasePath;
@@ -13,18 +15,6 @@ use crate::key::KeyArgument;
 
 #[derive(Debug, Args)]
 pub struct Options {
-    #[command(subcommand)]
-    pub command: Commands,
-}
-
-#[derive(Debug, Subcommand)]
-pub enum Commands {
-    /// Print a proof for a single key, including keys that are absent
-    Key(KeyOptions),
-}
-
-#[derive(Debug, Args)]
-pub struct KeyOptions {
     #[command(flatten)]
     pub database: DatabasePath,
 
@@ -33,16 +23,6 @@ pub struct KeyOptions {
 }
 
 pub(super) fn run(opts: &Options) -> Result<(), api::Error> {
-    match &opts.command {
-        Commands::Key(key_opts) => run_key(key_opts),
-    }
-}
-
-/// Prints the proof for one key in the current root.
-///
-/// The proof is verified against the root before anything is printed, so a
-/// proof that does not verify is reported as an error instead.
-fn run_key(opts: &KeyOptions) -> Result<(), api::Error> {
     log::debug!("prove key {opts:?}");
     let key = opts.key.database_key()?;
     let algorithm = opts.database.node_hash_algorithm()?;
@@ -60,7 +40,7 @@ fn run_key(opts: &KeyOptions) -> Result<(), api::Error> {
         Ok(proof) => proof,
         // The Ethereum scheme reports an empty trie with a root hash, but
         // there is no proof for it.
-        Err(api::Error::ProofError(firewood::ProofError::Empty)) => {
+        Err(api::Error::ProofError(ProofError::Empty)) => {
             println!("Database is empty");
             return db.close();
         }
@@ -69,12 +49,12 @@ fn run_key(opts: &KeyOptions) -> Result<(), api::Error> {
     let value = rev.val(&key)?;
     proof.verify(&key, value.as_deref(), &root, algorithm)?;
 
-    println!("root: {}", hex_prefixed(&root));
-    println!("key: {}", hex_prefixed(&key));
+    println!("root: 0x{}", hex::encode(&root));
+    println!("key: 0x{}", hex::encode(&key));
     match &value {
         Some(value) => {
             println!("status: present");
-            println!("value: {}", hex_prefixed(value));
+            println!("value: 0x{}", hex::encode(value));
         }
         None => println!("status: absent"),
     }
@@ -82,33 +62,18 @@ fn run_key(opts: &KeyOptions) -> Result<(), api::Error> {
 
     for (index, node) in proof.iter().enumerate() {
         println!("node {index}:");
-        println!("  path: {}", nibbles(&node.key));
-        println!("  partial_len: {}", node.partial_len);
+        println!("  path: {}", PartialPath::Borrowed(&node.key).display());
+        println!("  shared_prefix_len: {}", node.partial_len);
         match &node.value_digest {
-            Some(ValueDigest::Value(value)) => println!("  value: {}", hex_prefixed(value)),
-            Some(ValueDigest::Hash(hash)) => println!("  value_hash: {}", hex_prefixed(hash)),
+            Some(ValueDigest::Value(value)) => println!("  value: 0x{}", hex::encode(value)),
+            Some(ValueDigest::Hash(hash)) => println!("  value_hash: 0x{}", hex::encode(hash)),
             None => println!("  value: none"),
         }
         println!("  children:");
         for (nibble, child) in node.child_hashes.iter_present() {
-            println!("    {nibble:x}: {}", hex_prefixed(child));
+            println!("    {nibble:x}: 0x{}", hex::encode(child));
         }
     }
 
     db.close()
-}
-
-fn hex_prefixed(bytes: impl AsRef<[u8]>) -> String {
-    format!("0x{}", hex::encode(bytes))
-}
-
-/// Formats a node's key path as one lowercase hex digit per nibble, or `[]`
-/// for the empty path at the root.
-fn nibbles(path: &[firewood_storage::PathComponent]) -> String {
-    if path.is_empty() {
-        return "[]".to_owned();
-    }
-    path.iter()
-        .map(|nibble| char::from_digit(u32::from(nibble.as_u8()), 16).unwrap_or('?'))
-        .collect()
 }

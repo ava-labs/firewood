@@ -18,10 +18,10 @@ To use
 
 * `fwdctl create`: Create a new firewood database.
 * `fwdctl get`: Get the code associated with a key in the database.
+* `fwdctl proof`: Print the proof for a key, whether it is present or absent.
 * `fwdctl insert`: Insert a key/value pair into the generic key/value store.
 * `fwdctl delete`: Delete a key/value pair from the database.
 * `fwdctl root`: Get the root hash of the key/value trie.
-* `fwdctl proof key`: Print a proof for a key, whether the key is present or absent.
 * `fwdctl dump`: Dump the contents of the key/value store.
 * `fwdctl import`: Import key/value pairs into an existing database.
 * `fwdctl replay`: Replay recorded operations against an existing database.
@@ -29,7 +29,7 @@ To use
 
 ## Key input modes
 
-The `get`, `insert`, and `delete` commands accept the following key modes:
+The `get`, `proof`, `insert`, and `delete` commands accept the following key modes:
 
 * With no key option, `KEY` remains a UTF-8 string, preserving the default
   behavior.
@@ -91,6 +91,14 @@ database and detect its hashing mode from that header.
 fwdctl get KEY
 ```
 
+* fwdctl proof KEY
+
+```sh
+# Print the proof for a key against the current root, whether the key is
+# present or absent. The proof is verified before it is printed.
+fwdctl proof KEY
+```
+
 * fwdctl insert KEY VALUE
 
 ```sh
@@ -103,13 +111,4 @@ fwdctl insert KEY VALUE
 ```sh
 # Delete a key from the database, along with the associated value.
 fwdctl delete KEY
-```
-
-* fwdctl proof key KEY
-
-```sh
-# Print the proof for a key against the current root. The proof is verified
-# before it is printed. Key modes (--hex, --account, --storage) work as in get.
-fwdctl proof key KEY
-fwdctl proof key --hex 79656172
 ```

@@ -84,14 +84,14 @@ enum Commands {
     Insert(insert::Options),
     /// Get values associated with a key
     Get(get::Options),
+    /// Print the proof for a key, whether it is present or absent
+    Proof(proof::Options),
     /// Delete values associated with a key
     Delete(delete::Options),
     /// Restore database from a dump file
     Import(import::Options),
     /// Display key/value trie root hash
     Root(root::Options),
-    /// Print a proof for a key
-    Proof(proof::Options),
     /// Dump contents of key/value store
     Dump(dump::Options),
     /// Produce a dot file of the database
@@ -116,10 +116,10 @@ fn main() -> Result<(), api::Error> {
         Commands::Create(opts) => create::run(opts),
         Commands::Insert(opts) => insert::run(opts),
         Commands::Get(opts) => get::run(opts),
+        Commands::Proof(opts) => proof::run(opts),
         Commands::Delete(opts) => delete::run(opts),
         Commands::Import(opts) => import::run(opts),
         Commands::Root(opts) => root::run(opts),
-        Commands::Proof(opts) => proof::run(opts),
         Commands::Dump(opts) => dump::run(opts),
         Commands::Graph(opts) => graph::run(opts),
         Commands::Check(opts) => check::run(opts),

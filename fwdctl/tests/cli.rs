@@ -960,27 +960,15 @@ fn fwdctl_insert_enforces_the_key_length_limit<H: HashMode>() {
     });
 }
 
-fn proof_key_stdout(db_path: &Path, args: &[&str]) -> Vec<u8> {
-    let output = cargo_bin_cmd!()
-        .args(["proof", "key"])
-        .args(args)
-        .arg("--db")
-        .arg(db_path)
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "proof key failed: {output:?}");
-    output.stdout
-}
-
 #[hash_mode]
 #[test]
-fn fwdctl_proof_key_present<H: HashMode>() {
+fn fwdctl_proof_present_key<H: HashMode>() {
     with_tmpdir(|db_path| {
         create_db(db_path, H::ALGORITHM);
         insert_key_value(db_path, "year", "2023");
 
         cargo_bin_cmd!()
-            .args(["proof", "key", "year"])
+            .args(["proof", "year"])
             .arg("--db")
             .arg(db_path)
             .assert()
@@ -994,13 +982,13 @@ fn fwdctl_proof_key_present<H: HashMode>() {
 
 #[hash_mode]
 #[test]
-fn fwdctl_proof_key_absent_in_non_empty_db<H: HashMode>() {
+fn fwdctl_proof_absent_key<H: HashMode>() {
     with_tmpdir(|db_path| {
         create_db(db_path, H::ALGORITHM);
         insert_key_value(db_path, "year", "2023");
 
         cargo_bin_cmd!()
-            .args(["proof", "key", "month"])
+            .args(["proof", "month"])
             .arg("--db")
             .arg(db_path)
             .assert()
@@ -1013,7 +1001,7 @@ fn fwdctl_proof_key_absent_in_non_empty_db<H: HashMode>() {
 
 #[hash_mode]
 #[test]
-fn fwdctl_proof_key_with_shared_prefix_has_several_nodes<H: HashMode>() {
+fn fwdctl_proof_shared_prefix_has_several_nodes<H: HashMode>() {
     with_tmpdir(|db_path| {
         create_db(db_path, H::ALGORITHM);
         for (key, value) in [
@@ -1025,48 +1013,53 @@ fn fwdctl_proof_key_with_shared_prefix_has_several_nodes<H: HashMode>() {
             insert_key_value(db_path, key, value);
         }
 
-        cargo_bin_cmd!()
-            .args(["proof", "key", "apple2"])
-            .arg("--db")
-            .arg(db_path)
-            .assert()
-            .success()
-            .stdout(predicate::str::contains("status: present\n"))
-            .stdout(predicate::str::contains("node 1:\n"));
-
-        cargo_bin_cmd!()
-            .args(["proof", "key", "apple9"])
-            .arg("--db")
-            .arg(db_path)
-            .assert()
-            .success()
-            .stdout(predicate::str::contains("status: absent\n"))
-            .stdout(predicate::str::contains("node 1:\n"));
+        for (key, status) in [("apple2", "present"), ("apple9", "absent")] {
+            cargo_bin_cmd!()
+                .args(["proof", key])
+                .arg("--db")
+                .arg(db_path)
+                .assert()
+                .success()
+                .stdout(predicate::str::contains(format!("status: {status}\n")))
+                .stdout(predicate::str::contains("node 1:\n"));
+        }
     });
 }
 
 #[hash_mode]
 #[test]
-fn fwdctl_proof_key_hex_matches_plain_key<H: HashMode>() {
+fn fwdctl_proof_hex_matches_plain_key<H: HashMode>() {
     with_tmpdir(|db_path| {
         create_db(db_path, H::ALGORITHM);
         insert_key_value(db_path, "year", "2023");
 
-        let plain = proof_key_stdout(db_path, &["year"]);
-        let hex = proof_key_stdout(db_path, &["--hex", "79656172"]);
-        assert_ne!(plain, Vec::<u8>::new());
-        assert_eq!(plain, hex);
+        let plain = cargo_bin_cmd!()
+            .args(["proof", "year"])
+            .arg("--db")
+            .arg(db_path)
+            .output()
+            .unwrap();
+        let hex = cargo_bin_cmd!()
+            .args(["proof", "--hex", "79656172"])
+            .arg("--db")
+            .arg(db_path)
+            .output()
+            .unwrap();
+        assert!(plain.status.success(), "plain proof failed: {plain:?}");
+        assert!(hex.status.success(), "hex proof failed: {hex:?}");
+        assert!(String::from_utf8_lossy(&hex.stdout).contains("status: present\n"));
+        assert_eq!(plain.stdout, hex.stdout);
     });
 }
 
 #[hash_mode]
 #[test]
-fn fwdctl_proof_key_empty_db<H: HashMode>() {
+fn fwdctl_proof_empty_db<H: HashMode>() {
     with_tmpdir(|db_path| {
         create_db(db_path, H::ALGORITHM);
 
         cargo_bin_cmd!()
-            .args(["proof", "key", "year"])
+            .args(["proof", "year"])
             .arg("--db")
             .arg(db_path)
             .assert()
@@ -1077,7 +1070,7 @@ fn fwdctl_proof_key_empty_db<H: HashMode>() {
 
 #[hash_mode]
 #[test]
-fn fwdctl_proof_key_root_matches_root_command<H: HashMode>() {
+fn fwdctl_proof_root_matches_root_command<H: HashMode>() {
     with_tmpdir(|db_path| {
         create_db(db_path, H::ALGORITHM);
         insert_key_value(db_path, "year", "2023");
@@ -1099,7 +1092,7 @@ fn fwdctl_proof_key_root_matches_root_command<H: HashMode>() {
         let expected = format!("root: 0x{root_hex}\n");
 
         cargo_bin_cmd!()
-            .args(["proof", "key", "year"])
+            .args(["proof", "year"])
             .arg("--db")
             .arg(db_path)
             .assert()
