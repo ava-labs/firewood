@@ -44,12 +44,12 @@ pub struct Options {
     )]
     pub hash_check: bool,
 
-    /// Whether to fix observed inconsistencies
+    /// Whether to fix observed inconsistencies, which implies `hash_check`
     #[arg(
         long,
         required = false,
         default_value_t = false,
-        help = "Should fix observed inconsistencies"
+        help = "Should fix observed inconsistencies, implies --hash-check"
     )]
     pub fix: bool,
 }
@@ -88,7 +88,9 @@ fn run_with_hash_mode<H: HashMode>(opts: &Options) -> Result<(), api::Error> {
         .with_finish(ProgressFinish::WithMessage("Check Completed!".into()));
 
     let check_ops = CheckOpt {
-        hash_check: opts.hash_check,
+        // Only the hashes show that a pointer reaches the wrong node. The node it
+        // should reach then looks leaked, and `fix` would reclaim it.
+        hash_check: opts.hash_check || opts.fix,
         progress_bar: Some(progress_bar),
     };
 

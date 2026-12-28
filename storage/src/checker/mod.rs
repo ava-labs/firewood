@@ -611,13 +611,22 @@ impl<S: WritableStorage, H: HashMode> NodeStore<Committed, S, H> {
     /// Leaked areas go back to the free lists only if every other error was
     /// fixed. A node the checker could not read hides the nodes below it, so
     /// they look leaked while the trie still uses them. They are also kept if
-    /// this nodestore was opened with [`DeletedNodeTracking::Disabled`],
-    /// because areas the latest revision doesn't reach then hold history.
+    ///
+    /// - this nodestore was opened with [`DeletedNodeTracking::Disabled`],
+    ///   because areas the latest revision doesn't reach then hold history.
+    /// - `header` has no root hash, because nothing then shows that its root
+    ///   address is right. That is the case for an empty trie and for a
+    ///   database created before v0.1.0.
+    ///
+    /// `check_report` must come from a [`check`] with [`CheckOpt::hash_check`]
+    /// set. Without it a pointer to the wrong node goes unreported, and the
+    /// nodes it should reach are reclaimed as leaks.
     ///
     /// # Errors
     ///
     /// Returns a [`FileIoError`] if a mutable proposal cannot be created from the current nodestore.
     ///
+    /// [`check`]: NodeStore::check
     /// [`DeletedNodeTracking::Disabled`]: crate::DeletedNodeTracking::Disabled
     pub fn fix(
         self: &Arc<Self>,
@@ -661,7 +670,10 @@ impl<S: WritableStorage, H: HashMode> MutableProposalNodeStore<S, H> {
         }
 
         if let Some(ranges) = leaks {
-            let result = if unfixable.is_empty() && self.deleted_node_tracking().is_enabled() {
+            let result = if unfixable.is_empty()
+                && self.deleted_node_tracking().is_enabled()
+                && header.root_hash().is_some()
+            {
                 let mut stats = db_stats.free_list_stats.clone();
                 let areas = self
                     .split_all_leaked_ranges(&ranges, None)
@@ -1475,6 +1487,35 @@ mod test {
             ]
         ));
         assert_eq!(nodestore.read_node(leaf_addr).unwrap(), leaf);
+    }
+
+    #[hash_mode]
+    #[test]
+    fn fix_keeps_leaked_areas_without_a_root_hash<H: HashMode>() {
+        let set_old_version = |header: &mut NodeStoreHeader| {
+            *bytemuck::bytes_of_mut(header).first_chunk_mut().unwrap() = *b"firewood 0.0.18\0";
+        };
+        let clear_root = |header: &mut NodeStoreHeader| header.set_root_location(None);
+        for edit_header in [set_old_version, clear_root] as [fn(&mut NodeStoreHeader); 2] {
+            let storage = Arc::new(MemStore::new(Vec::new()));
+            let (_, mut header, test_trie) =
+                gen_test_leaks::<H>(&storage, DeletedNodeTracking::Enabled);
+            edit_header(&mut header);
+            header.flush_to(storage.as_ref()).unwrap();
+            let nodestore: Arc<CommittedNodeStore<_, H>> = Arc::new(
+                NodeStore::open(&header, storage.clone(), DeletedNodeTracking::Enabled).unwrap(),
+            );
+
+            let report = check(&nodestore, &header);
+            let fix_report = nodestore.fix(&mut header, report).unwrap();
+            assert!(matches!(
+                fix_report.unfixable.as_slice(),
+                [(CheckerError::AreaLeaks(_), None)]
+            ));
+            for (_, addr) in &test_trie.nodes {
+                nodestore.read_node(*addr).unwrap();
+            }
+        }
     }
 
     #[hash_mode]

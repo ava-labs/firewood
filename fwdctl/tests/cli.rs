@@ -18,10 +18,19 @@ use firewood::db::BatchOp;
 use firewood::db::DbConfig;
 use firewood::manager::RevisionManagerConfig;
 use firewood_macros::hash_mode;
+use firewood_storage::CacheReadStrategy;
+use firewood_storage::Committed;
+use firewood_storage::DeletedNodeTracking;
 use firewood_storage::EthHash;
+use firewood_storage::FileBacked;
 use firewood_storage::HashMode;
+use firewood_storage::LinearAddress;
 use firewood_storage::MerkleDbHash;
 use firewood_storage::NodeHashAlgorithm;
+use firewood_storage::NodeStore;
+use firewood_storage::NodeStoreHeader;
+use firewood_storage::RootReader;
+use nonzero_ext::nonzero;
 use predicates::prelude::*;
 
 const PRG: &str = "fwdctl";
@@ -743,7 +752,7 @@ fn assert_entries(db: &dyn DynDb, root: HashKey, commit: u64) {
 
 fn check_fix(db_path: &Path) -> assert_cmd::assert::Assert {
     cargo_bin_cmd!()
-        .args(["check", "--hash-check", "--fix", "--db"])
+        .args(["check", "--fix", "--db"])
         .arg(db_path)
         .assert()
         .success()
@@ -774,6 +783,55 @@ fn fwdctl_check_fix_reclaims_leaked_areas<H: HashMode>() {
         // Each round fits in the areas that the round before it leaked.
         assert_eq!(sizes[1], sizes[0]);
         assert_eq!(sizes[2], sizes[0]);
+    });
+}
+
+/// Returns the address of the root's first child.
+fn first_child_address<H: HashMode>(db_path: &Path) -> LinearAddress {
+    let storage = FileBacked::new(
+        db_path.join("firewood.db"),
+        nonzero!(1usize),
+        nonzero!(1usize),
+        false,
+        false,
+        CacheReadStrategy::WritesOnly,
+    )
+    .unwrap();
+    let header = NodeStoreHeader::read_from_storage(&storage, H::ALGORITHM).unwrap();
+    let nodestore: NodeStore<Committed, _, H> =
+        NodeStore::open(&header, storage.into(), DeletedNodeTracking::Enabled).unwrap();
+    let root = nodestore.root_node().unwrap();
+    let addresses = root.as_branch().unwrap().children_addresses();
+    let (_, address) = addresses.iter_present().next().unwrap();
+    *address
+}
+
+/// A stale child pointer still reaches a readable node, so only its hash shows
+/// that the nodes the pointer should reach are in use and not leaked.
+#[hash_mode]
+#[test]
+fn fwdctl_check_fix_keeps_nodes_behind_a_stale_pointer<H: HashMode>() {
+    with_tmpdir(|db_path| {
+        let [old, new] = [0, 1].map(|commit| {
+            let db = open_db::<H>(db_path, false);
+            overwrite_entries(&*db, commit..=commit);
+            db.close().unwrap();
+            first_child_address::<H>(db_path).get().to_ne_bytes()
+        });
+
+        // Point the root back at the child it replaced.
+        let file = db_path.join("firewood.db");
+        let mut damaged = fs::read(&file).unwrap();
+        let pointer = (0..damaged.len())
+            .find(|&start| damaged[start..].starts_with(&new))
+            .unwrap();
+        *damaged[pointer..].first_chunk_mut().unwrap() = old;
+        fs::write(&file, &damaged).unwrap();
+
+        check_fix(db_path)
+            .stdout(predicate::str::contains("Fixed Errors (0)"))
+            .stdout(predicate::str::contains("Unfixable Errors (2)"));
+        assert!(fs::read(&file).unwrap() == damaged);
     });
 }
 
