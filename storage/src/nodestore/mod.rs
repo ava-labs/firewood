@@ -22,11 +22,16 @@
 //! - [`NodeStore<T, S>`] - The main nodestore container parameterized by state type and storage
 //!
 //! `T` is one of the following state types:
-//! - [`Committed`] - For a committed revision with no in-memory changes
-//! - [`Mutable<Propose>`] - For a proposal being actively modified with in-memory nodes
-//! - [`ImmutableProposal`] - For a proposal that has been hashed and assigned addresses
-//! - [`Mutable<Recon>`] - For a reconstruction workspace being actively modified
-//! - [`Reconstructed`] - For a reconstructed read-only view created by applying a batch linearly
+//! - [`Committed`] - A committed revision. Its contents never change. Its new nodes stay in
+//!   memory until they are persisted.
+//! - [`Mutable<Propose>`] - A proposal that is still being modified. It has in-memory nodes, a
+//!   delete list, and a parent.
+//! - [`ImmutableProposal`] - A proposal that has been hashed. Its contents never change. Its new
+//!   nodes have no disk address until the proposal is committed and they are persisted.
+//! - [`Mutable<Recon>`] - A reconstruction that is still being modified. It has in-memory nodes,
+//!   but no delete list or parent.
+//! - [`Reconstructed`] - A read-only view produced by a reconstruction. It can be reconstructed
+//!   again, and it is never persisted.
 //!
 //! The nodestore follows two lifecycle patterns:
 //! ```text
@@ -53,20 +58,6 @@ pub use alloc::NodeAllocator;
 use std::fmt::Debug;
 use std::io::Error;
 use std::io::ErrorKind;
-/// The [`NodeStore`] handles the serialization of nodes and
-/// free space management of nodes in the page store. It lays out the format
-/// of the [`PageStore`]. More specifically, it places a [`FileIdentifyingMagic`]
-/// and a [`FreeSpaceHeader`] at the beginning
-///
-/// Nodestores represent a revision of the trie. There are four types of nodestores:
-/// - `Committed`: A committed revision of the trie. It has no in-memory changes.
-/// - `Mutable<Propose>`: A proposal that is still being modified. It has some nodes in memory, a delete list, and a parent.
-/// - `Mutable<Recon>`: A reconstruction workspace being actively modified. It has in-memory nodes but no delete list or parent.
-/// - `ImmutableProposal`: A proposal that has been hashed and assigned addresses. It has no in-memory changes.
-/// - `Reconstructed`: A reconstructed view that supports read operations and linear reconstruction.
-///
-/// See [NodeStore Lifecycle](https://ava-labs.github.io/firewood/concepts/nodestore-lifecycle.html)
-/// in the Firewood book for a diagram of how these states convert into each other.
 use std::marker::PhantomData;
 use std::mem::take;
 use std::num::NonZeroU64;
@@ -884,8 +875,8 @@ impl<S, H> ImmutableProposal<S, H> {
 /// 1. Create a new, empty, [Committed] [`NodeStore`] using [`NodeStore::new_empty_committed`] or open from disk with [`NodeStore::open`].
 /// 2. Create a [`Mutable<Propose>`] from a [Committed] or [`Arc<ImmutableProposal>`] parent using [`NodeStore::new`].
 /// 3. Apply batch operations to the mutable proposal via `Merkle` insert/remove.
-/// 4. Convert to [`Arc<ImmutableProposal>`] via [`TryFrom`], which hashes nodes and assigns addresses.
-/// 5. Commit to a new [Committed] revision via [`NodeStore::as_committed`] or [`From<ImmutableProposal>`].
+/// 4. Convert to [`Arc<ImmutableProposal>`] via [`TryFrom`], which hashes the nodes.
+/// 5. Commit to a new [Committed] revision via [`NodeStore::as_committed`].
 ///
 /// # Reconstruction lifecycle
 ///
@@ -1237,7 +1228,7 @@ impl<S: ReadableStorage, H: HashMode> TryFrom<MutableProposalNodeStore<S, H>>
             return Ok(nodestore);
         };
 
-        // Hashes the trie with an empty path and returns the address of the new root.
+        // Hashes the trie with an empty path and returns the new root and its hash.
         let (root, root_hash) = nodestore.hash_helper(root, Path::new())?;
 
         let immutable_proposal =
