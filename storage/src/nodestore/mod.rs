@@ -53,20 +53,6 @@ pub use alloc::NodeAllocator;
 use std::fmt::Debug;
 use std::io::Error;
 use std::io::ErrorKind;
-/// The [`NodeStore`] handles the serialization of nodes and
-/// free space management of nodes in the page store. It lays out the format
-/// of the [`PageStore`]. More specifically, it places a [`FileIdentifyingMagic`]
-/// and a [`FreeSpaceHeader`] at the beginning
-///
-/// Nodestores represent a revision of the trie. There are four types of nodestores:
-/// - `Committed`: A committed revision of the trie. It has no in-memory changes.
-/// - `Mutable<Propose>`: A proposal that is still being modified. It has some nodes in memory, a delete list, and a parent.
-/// - `Mutable<Recon>`: A reconstruction workspace being actively modified. It has in-memory nodes but no delete list or parent.
-/// - `ImmutableProposal`: A proposal that has been hashed and assigned addresses. It has no in-memory changes.
-/// - `Reconstructed`: A reconstructed view that supports read operations and linear reconstruction.
-///
-/// See [NodeStore Lifecycle](https://ava-labs.github.io/firewood/concepts/nodestore-lifecycle.html)
-/// in the Firewood book for a diagram of how these states convert into each other.
 use std::marker::PhantomData;
 use std::mem::take;
 use std::num::NonZeroU64;
