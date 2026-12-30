@@ -63,12 +63,12 @@ use firewood_storage::PathBuf;
 use firewood_storage::PathComponent;
 use firewood_storage::PathIterItem;
 use firewood_storage::RlpError;
-use firewood_storage::RlpList;
 use firewood_storage::SplitPath;
 use firewood_storage::TrieHash;
 use firewood_storage::TriePath;
 use firewood_storage::ValueDigest;
 use firewood_storage::check_inline_node;
+use firewood_storage::has_storage_root_field;
 use firewood_storage::hash_node_as_storage_trie_root_parts;
 use thiserror::Error;
 
@@ -930,9 +930,7 @@ fn check_node_shape<H: HashMode, N: Hashable>(
     if node.full_path().len() == ACCOUNT_DEPTH_NIBBLES
         && children.count() > 0
         && let Some(ValueDigest::Value(account)) = node.value_digest()
-        && RlpList::parse(account)
-            .and_then(|fields| fields.nth_bytes(2))
-            .is_err()
+        && !has_storage_root_field(account)
     {
         return Err(ProofError::MalformedAccountValue);
     }

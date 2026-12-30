@@ -14,6 +14,7 @@ use firewood_storage::Child;
 use firewood_storage::Children;
 use firewood_storage::FileBacked;
 use firewood_storage::FileIoError;
+use firewood_storage::HashError;
 use firewood_storage::HashMode;
 use firewood_storage::LeafNode;
 use firewood_storage::MaybePersistedNode;
@@ -60,11 +61,23 @@ pub enum CreateProposalError {
     KeyTooLong { len: usize, max: usize },
     ValueTooLarge { len: usize, max: usize },
     EmptyValue,
+    MalformedAccountValue { key: Key },
 }
 
 impl From<FileIoError> for CreateProposalError {
     fn from(err: FileIoError) -> Self {
         CreateProposalError::FileIoError(err)
+    }
+}
+
+impl From<HashError> for CreateProposalError {
+    fn from(err: HashError) -> Self {
+        match err {
+            HashError::FileIo(err) => CreateProposalError::FileIoError(err),
+            HashError::MalformedAccountValue { key } => {
+                CreateProposalError::MalformedAccountValue { key }
+            }
+        }
     }
 }
 
@@ -188,8 +201,8 @@ impl ParallelMerkle {
         mut merkle: Merkle<MutableProposalNodeStore<FileBacked, H>>,
         first_path_component: PathComponent,
         child_receiver: Receiver<BatchOp<Key, Value>>,
-        response_sender: Sender<Result<Response, FileIoError>>,
-    ) -> Result<(), Box<SendError<Result<Response, FileIoError>>>> {
+        response_sender: Sender<Result<Response, HashError>>,
+    ) -> Result<(), Box<SendError<Result<Response, HashError>>>> {
         // Wait for a message on the receiver child channel. Break out of loop when the sender has
         // closed the child sender.
         // BLOCKING: `recv()` parks this rayon worker thread until the coordinator sends the next
@@ -216,7 +229,7 @@ impl ParallelMerkle {
                     merkle.remove_prefix_from_iter(nibbles_iter).map(|_| ())
                 }
             } {
-                response_sender.send(Err(err))?;
+                response_sender.send(Err(err.into()))?;
                 break; // Stop handling additional requests
             }
         }
@@ -248,7 +261,7 @@ impl ParallelMerkle {
         proposal: &mut MutableProposalNodeStore<FileBacked, H>,
         root_branch: &mut BranchNode,
         first_path_component: PathComponent,
-        response_sender: Sender<Result<Response, FileIoError>>,
+        response_sender: Sender<Result<Response, HashError>>,
     ) -> Result<WorkerSender, FileIoError> {
         // Create a channel for the coordinator (main thread) to send messages to this worker.
         let (child_sender, child_receiver) = mpsc::channel();
@@ -295,10 +308,10 @@ impl ParallelMerkle {
     // root node of the main trie.
     fn merge_children<H: HashMode>(
         &mut self,
-        response_channel: Receiver<Result<Response, FileIoError>>,
+        response_channel: Receiver<Result<Response, HashError>>,
         proposal: &mut MutableProposalNodeStore<FileBacked, H>,
         root_branch: &mut BranchNode,
-    ) -> Result<(), FileIoError> {
+    ) -> Result<(), HashError> {
         // BLOCKING: `recv()` blocks the coordinator (main) thread waiting for each worker to
         // finish hashing its sub-trie. The coordinator is blocked for as long as the slowest
         // worker takes. In the worst case (deeply unbalanced trie with one very large sub-trie)
@@ -328,7 +341,7 @@ impl ParallelMerkle {
         proposal: &mut MutableProposalNodeStore<FileBacked, H>,
         root_branch: &mut BranchNode,
         first_path_component: PathComponent,
-        response_sender: Sender<Result<Response, FileIoError>>,
+        response_sender: Sender<Result<Response, HashError>>,
     ) -> Result<&mut WorkerSender, FileIoError> {
         // Find the worker's state corresponding to the first nibble which is stored in an array.
         let worker_option = self.workers.get_mut(first_path_component);
@@ -354,7 +367,7 @@ impl ParallelMerkle {
         pool: &ThreadPool,
         proposal: &mut MutableProposalNodeStore<FileBacked, H>,
         root_branch: &mut BranchNode,
-        response_sender: &Sender<Result<Response, FileIoError>>,
+        response_sender: &Sender<Result<Response, HashError>>,
     ) -> Result<(), CreateProposalError> {
         for pc in PathComponent::ALL {
             // Create workers for children that exist but don't have a worker yet,
@@ -377,8 +390,8 @@ impl ParallelMerkle {
     /// returned to the threadpool after encountering a `FileIoError`. This function should
     /// be called after receiving a `SendError` to find and propagate the `FileIoError`.
     fn find_fileio_error(
-        response_receiver: &Receiver<Result<Response, FileIoError>>,
-    ) -> Result<(), FileIoError> {
+        response_receiver: &Receiver<Result<Response, HashError>>,
+    ) -> Result<(), HashError> {
         // Go through the messages in the response channel without blocking to see if we can
         // find the FileIoError that caused the worker to close the channel, resulting in a
         // send error. If we can find it, then we propagate the FileIoError. Note that
@@ -403,9 +416,10 @@ impl ParallelMerkle {
     /// `CreateProposalError::KeyTooLong` if an operation's key is longer than
     /// [`MAX_KEY_BYTES`](crate::api::MAX_KEY_BYTES), a
     /// `CreateProposalError::ValueTooLarge` if a `Put` carries a value longer than
-    /// [`MAX_VALUE_BYTES`](crate::api::MAX_VALUE_BYTES), and a
+    /// [`MAX_VALUE_BYTES`](crate::api::MAX_VALUE_BYTES), a
     /// `CreateProposalError::EmptyValue` if a `Put` carries an empty value under the
-    /// Ethereum hash scheme.
+    /// Ethereum hash scheme, and a `CreateProposalError::MalformedAccountValue` if, under
+    /// that scheme, a 32-byte key has longer keys below it and its value is not an account.
     pub fn apply<H: HashMode>(
         &mut self,
         mut mutable_nodestore: MutableProposalNodeStore<FileBacked, H>,

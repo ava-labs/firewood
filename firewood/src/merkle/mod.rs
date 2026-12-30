@@ -4,6 +4,7 @@
 #[cfg(test)]
 pub(crate) mod tests;
 
+pub(crate) mod account_check;
 pub(crate) mod changes;
 pub(crate) mod childmask;
 pub(crate) mod collapse;
@@ -31,6 +32,7 @@ use firewood_storage::Children;
 use firewood_storage::DeletedNodeTracking;
 use firewood_storage::EthHash;
 use firewood_storage::FileIoError;
+use firewood_storage::HashError;
 use firewood_storage::HashMode;
 use firewood_storage::HashType;
 use firewood_storage::HashableShunt;
@@ -58,6 +60,7 @@ use firewood_storage::TrieReader;
 use firewood_storage::U4;
 use firewood_storage::ValueDigest;
 use firewood_storage::ensure_stack;
+use firewood_storage::has_storage_root_field;
 use firewood_storage::hash_node_as_storage_trie_root_for_node;
 use firewood_storage::hash_node_as_storage_trie_root_parts;
 
@@ -837,6 +840,17 @@ fn build_branch_parts<'b, H: HashMode, R: NodeReader>(
         branch.value.as_deref().map(ValueDigest::Value).or_else(|| {
             proof_node.and_then(|pn| pn.value_digest.as_ref().map(ValueDigest::as_ref))
         });
+
+    // A proof can list keys below a 32-byte key whose value is not an account.
+    // The Ethereum hash scheme would leave those keys out of the hash, so reject
+    // the proof. `check_node_shape` does the same for proof nodes.
+    if at_account_depth
+        && child_hashes.count() > 0
+        && let Some(ValueDigest::Value(account)) = &value_digest
+        && !has_storage_root_field(account)
+    {
+        return Err(api::Error::ProofError(ProofError::MalformedAccountValue));
+    }
 
     Ok(BranchParts {
         partial_path: branch.partial_path.as_components(),
@@ -2087,7 +2101,7 @@ impl<F: firewood_storage::ProposalSource<S, H>, S: ReadableStorage, H: HashMode>
 impl<S: ReadableStorage, H: HashMode> TryFrom<Merkle<MutableProposalNodeStore<S, H>>>
     for Merkle<ImmutableProposalNodeStore<S, H>>
 {
-    type Error = FileIoError;
+    type Error = HashError;
     fn try_from(m: Merkle<MutableProposalNodeStore<S, H>>) -> Result<Self, Self::Error> {
         Ok(Merkle {
             nodestore: m.nodestore.try_into()?,

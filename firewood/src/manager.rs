@@ -56,6 +56,7 @@ use crate::api::IntoBatchIter;
 use crate::db::BatchOp;
 use crate::db::UseParallel;
 use crate::merkle::Merkle;
+use crate::merkle::account_check::AccountsToCheck;
 use crate::merkle::parallel::ParallelMerkle;
 use crate::persist_worker::PersistError;
 use crate::persist_worker::PersistWorker;
@@ -744,9 +745,15 @@ impl<H: HashMode> RevisionManager<H> {
     /// Serial batch application for reconstruction chains.
     pub(crate) fn apply_batch_recon(
         mutable_nodestore: MutableReconNodeStore<FileBacked, H>,
-        batch: impl IntoBatchIter,
+        batch: api::OwnedBatch,
     ) -> Result<MutableReconNodeStore<FileBacked, H>, api::Error> {
-        Self::apply_batch_serial(mutable_nodestore, batch)
+        // A reconstructed view is not hashed until its root hash is read, and by
+        // then it is too late to return an error. Check the accounts now. Only the
+        // Ethereum hash scheme has any.
+        let accounts = AccountsToCheck::new::<H>(&batch);
+        let mutable_nodestore = Self::apply_batch_serial(mutable_nodestore, batch)?;
+        accounts.check(&mutable_nodestore)?;
+        Ok(mutable_nodestore)
     }
 
     /// Checks if the `PersistWorker` has errored.

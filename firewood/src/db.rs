@@ -862,7 +862,7 @@ impl<'db, H: HashMode> api::DynProposal<'db> for Proposal<'db, H> {
 }
 
 /// Length in bytes of an Ethereum account key.
-const ACCOUNT_KEY_BYTES: usize = ACCOUNT_DEPTH_NIBBLES / 2;
+pub(crate) const ACCOUNT_KEY_BYTES: usize = ACCOUNT_DEPTH_NIBBLES / 2;
 
 /// Returns `true` when `op` puts an account whose only difference from
 /// `old_parent` is the storage root.
@@ -2172,7 +2172,18 @@ mod test {
             // create a batch of 10 random key-value pairs
             let batch = (0..10).fold(vec![], |mut batch, _| {
                 let key: [u8; 32] = rng.random();
-                let value: [u8; 8] = rng.random();
+                // Under the Ethereum hash scheme, a value with keys below it must be an
+                // account.
+                let value = if H::ALGORITHM.is_ethereum() {
+                    let mut account = rlp::RlpStream::new_list(4);
+                    account.append(&rng.random::<u64>());
+                    account.append(&rng.random::<u64>());
+                    account.append(&rng.random::<[u8; 32]>().as_slice());
+                    account.append(&rng.random::<[u8; 32]>().as_slice());
+                    account.out().to_vec()
+                } else {
+                    rng.random::<[u8; 8]>().to_vec()
+                };
                 batch.push(BatchOp::Put {
                     key: key.to_vec(),
                     value,
@@ -2180,7 +2191,7 @@ mod test {
                 if rng.random_range(0..5) == 0 {
                     let addon: [u8; 32] = rng.random();
                     let key = [key, addon].concat();
-                    let value: [u8; 8] = rng.random();
+                    let value = rng.random::<[u8; 8]>().to_vec();
                     batch.push(BatchOp::Put { key, value });
                 }
                 batch
