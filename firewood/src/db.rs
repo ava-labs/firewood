@@ -73,6 +73,19 @@ pub enum DbError {
     FileIo(#[from] FileIoError),
 }
 
+/// Computes the root hash of a view before a proof is built from it. A
+/// reconstructed view that fails to hash keeps children without a hash, and a
+/// proof built from it would leave them out, so a nonempty view without a root
+/// hash is an error.
+fn hash_before_proof<T: HashedNodeReader>(view: &T) -> Result<(), api::Error> {
+    if view.root_hash().is_none() && view.root_node().is_some() {
+        return Err(api::Error::InternalError(
+            "could not hash the view to build a proof".into(),
+        ));
+    }
+    Ok(())
+}
+
 impl<P, S: ReadableStorage, H: HashMode> api::DbView for NodeStore<P, S, H>
 where
     NodeStore<P, S, H>: HashedNodeReader,
@@ -97,6 +110,12 @@ where
     }
 
     fn single_key_proof<K: api::KeyType>(&self, key: K) -> Result<FrozenProof, api::Error> {
+        // A proof carries the hash of every child it skips. A reconstructed
+        // view hashes lazily and has none for the nodes it changed until its
+        // root hash is computed, which also keeps the hashed tree for later
+        // reads. Committed revisions and proposals are already hashed, so this
+        // only reads their stored root hash.
+        hash_before_proof(self)?;
         let merkle = Merkle::from(self);
         merkle.prove(key.as_ref()).map_err(api::Error::from)
     }
@@ -107,6 +126,8 @@ where
         last_key: Option<K>,
         limit: Option<NonZeroUsize>,
     ) -> Result<FrozenRangeProof, api::Error> {
+        // See `single_key_proof`.
+        hash_before_proof(self)?;
         Merkle::from(self).range_proof(
             first_key.as_ref().map(AsRef::as_ref),
             last_key.as_ref().map(AsRef::as_ref),
