@@ -1,5 +1,5 @@
---- .github/.golangci.yaml	2026-09-22 11:07:53
-+++ ffi/.golangci.yaml	2026-05-12 13:59:44
+--- .github/.golangci.yaml	2026-12-31 14:40:22
++++ ffi/.golangci.yaml	2026-12-31 14:22:32
 @@ -40,7 +40,7 @@
          - standard
          - default
@@ -9,7 +9,7 @@
          - alias
          - dot
        custom-order: true
-@@ -56,25 +56,26 @@
+@@ -56,26 +56,27 @@
      - copyloopvar
      - depguard
      - durationcheck
@@ -17,6 +17,7 @@
 +    - embeddedstructfieldcheck
      - errcheck
 +    - errorlint
+     - exhaustive
      - forbidigo
      - goconst
      - gocheckcompilerdirectives
@@ -41,7 +42,7 @@
      - nolintlint
      - perfsprint
      - prealloc
-@@ -92,66 +93,35 @@
+@@ -93,18 +94,23 @@
      - usestdlibvars
      - whitespace
    settings:
@@ -64,6 +65,10 @@
 +      asserts: false
 +      # Check for plain error comparisons.
 +      comparison: false
+     exhaustive:
+       # Check only the switches marked //exhaustive:enforce, because many
+       # existing switches do not list every value.
+@@ -112,51 +118,15 @@
      forbidigo:
        # Forbid the following identifiers (list of regexp).
        forbid:
@@ -116,7 +121,7 @@
          # https://github.com/mgechev/revive/blob/master/RULES_DESCRIPTIONS.md#early-return
          - name: early-return
            disabled: false
-@@ -204,25 +174,12 @@
+@@ -209,25 +179,12 @@
          # https://github.com/mgechev/revive/blob/master/RULES_DESCRIPTIONS.md#unused-parameter
          - name: unused-parameter
            disabled: false
@@ -142,7 +147,7 @@
      tagalign:
        align: true
        sort: true
-@@ -241,13 +198,13 @@
+@@ -246,13 +203,13 @@
          - go-require
          - float-compare
      usetesting:
@@ -162,7 +167,7 @@
      unused:
        # Mark all struct fields that have been written to as used.
        # Default: true
-@@ -273,7 +230,5 @@
+@@ -278,7 +235,5 @@
        # 4. Exclude any file suffixed with _test.go.
        - path: "(^tests/)|(^(.*/)*test_[^/]*\\.go$)|(.*test/.*)|(.*_test\\.go$)"
          linters:

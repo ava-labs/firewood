@@ -59,6 +59,7 @@ linters:
     - embeddedstructfieldcheck
     - errcheck
     - errorlint
+    - exhaustive
     - forbidigo
     - goconst
     - gocheckcompilerdirectives
@@ -110,6 +111,10 @@ linters:
       asserts: false
       # Check for plain error comparisons.
       comparison: false
+    exhaustive:
+      # Check only the switches marked //exhaustive:enforce, because many
+      # existing switches do not list every value.
+      explicit-exhaustive: true
     forbidigo:
       # Forbid the following identifiers (list of regexp).
       forbid:
