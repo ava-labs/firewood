@@ -65,7 +65,7 @@
 //! Range proof verification confirms that a contiguous set of key-value pairs
 //! exists within a specific key range of a trie with a given root hash.
 //!
-//! [`verify_range_proof`] proceeds in two phases:
+//! [`verify_range_proof`](crate::verify_range_proof) proceeds in two phases:
 //!
 //! ## Phase 1 — Structural and boundary validation
 //!
@@ -183,7 +183,7 @@
 //! for normal trie operations. The proposal now contains `start_root`'s
 //! full trie structure with the batch_ops' changes applied on top.
 //!
-//! ## Phase 3 — Root hash verification ([`verify_change_proof_root_hash`])
+//! ## Phase 3 — Root hash verification ([`verify_change_proof_root_hash`](crate::verify_change_proof_root_hash))
 //!
 //! The verifier forks the proposal into a mutable **proving trie**,
 //! reshapes it to match `end_root`'s boundary structure, and computes a
@@ -280,7 +280,8 @@
 //! is safe only when the proof has no hash at that nibble — otherwise it could
 //! supply one that hides in-range state. Structural verification (phase 1)
 //! already guarantees this for any valid exclusion proof
-//! (`ExclusionProofMissingChild`), and [`verify_change_proof_root_hash`] checks
+//! (`ExclusionProofMissingChild`), and
+//! [`verify_change_proof_root_hash`](crate::verify_change_proof_root_hash) checks
 //! it locally so the guarantee does not depend on phase 1 having run.
 //!
 //! `compute_root_hash_with_proofs` recursively walks the **proving trie**:
