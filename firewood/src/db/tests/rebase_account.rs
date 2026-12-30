@@ -14,7 +14,7 @@ use crate::api::Proposal as _;
 
 type Op = BatchOp<Vec<u8>, Vec<u8>>;
 
-fn account(nonce: u64) -> Vec<u8> {
+pub(super) fn account(nonce: u64) -> Vec<u8> {
     let mut rlp = rlp::RlpStream::new_list(4);
     rlp.append(&nonce);
     rlp.append(&1_000u64);

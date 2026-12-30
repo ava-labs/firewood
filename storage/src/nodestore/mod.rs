@@ -77,7 +77,9 @@ use std::time::Instant;
 
 use firewood_metrics::firewood_counter;
 use firewood_metrics::firewood_histogram;
+pub use hash::HashError;
 pub use hash::fix_account_storage_root_value;
+pub use hash::has_storage_root_field;
 pub use hash::hash_node_as_storage_trie_root_for_node;
 pub use hash::hash_node_as_storage_trie_root_parts;
 pub use hash_algo::NodeHashAlgorithm;
@@ -502,6 +504,11 @@ where
 }
 
 impl<T, S, H> NodeStore<Mutable<T>, S, H> {
+    /// Returns the root of this mutable nodestore without cloning it.
+    pub const fn root(&self) -> Option<&Node> {
+        self.kind.root.as_ref()
+    }
+
     /// Returns the root of this mutable nodestore.
     pub const fn root_mut(&mut self) -> &mut Option<Node> {
         &mut self.kind.root
@@ -1205,7 +1212,7 @@ impl<S: WritableStorage, H: HashMode> ImmutableProposalNodeStore<S, H> {
 impl<S: ReadableStorage, H: HashMode> TryFrom<MutableProposalNodeStore<S, H>>
     for ImmutableProposalNodeStore<S, H>
 {
-    type Error = FileIoError;
+    type Error = HashError;
 
     fn try_from(val: MutableProposalNodeStore<S, H>) -> Result<Self, Self::Error> {
         let NodeStore {

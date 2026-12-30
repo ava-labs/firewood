@@ -77,7 +77,12 @@ database is created and recorded in its file header):
   child is hashed as a standalone storage-trie root, so its hash depends on
   the account's storage-child count. A `Put` whose value is empty is rejected
   with `api::Error::EmptyValue`, because the scheme encodes an empty value and
-  no value identically, so a key that should hold nothing must be deleted. See
+  no value identically, so a key that should hold nothing must be deleted. If a
+  32-byte key has a value and longer keys below it, the value must be an
+  account. The root hash covers those keys only through the account's storage
+  root field, so with any other value they could change without changing the
+  root. A batch that breaks this is rejected with
+  `api::Error::MalformedAccountValue`. See
   `storage/src/hashers/ethhash.rs` for implementation details.
 
 ## Feature Flags

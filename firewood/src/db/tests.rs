@@ -3,6 +3,7 @@
 
 mod concurrent_rebase;
 mod first_persist_crash;
+mod malformed_account;
 mod merge;
 mod proposal_parent;
 mod rebase_account;
@@ -232,6 +233,7 @@ mod account_depth_inline_storage {
     use test_case::test_matrix;
 
     use super::TestDb;
+    use super::rebase_account::account;
     use crate::api::BatchOp;
     use crate::api::Db as _;
     use crate::api::FrozenChangeProof;
@@ -290,14 +292,14 @@ mod account_depth_inline_storage {
             .change_proof(start_root, end_root.clone(), None, None, None)
             .unwrap();
 
-        let account = vec![0x50; 32];
+        let account_key = vec![0x50; 32];
         let mut forged_ops: Vec<BatchOp<Key, Value>> = vec![BatchOp::Put {
-            key: account.clone().into(),
-            value: vec![0x01].into(),
+            key: account_key.clone().into(),
+            value: account(1).into(),
         }];
         for &suffix in suffixes {
             forged_ops.push(BatchOp::Put {
-                key: [account.as_slice(), &[suffix]].concat().into(),
+                key: [account_key.as_slice(), &[suffix]].concat().into(),
                 value: vec![0x02].into(),
             });
         }

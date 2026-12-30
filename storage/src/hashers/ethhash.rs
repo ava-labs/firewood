@@ -43,7 +43,7 @@
 //! the node's value is account RLP, and its *children*, if any, are the
 //! storage trie for that account.
 //!
-//! Two things happen at account nodes that do not happen elsewhere:
+//! Three things happen at account nodes that do not happen elsewhere:
 //!
 //! - **`storageRoot` is recomputed at hash time.** When computing a node's
 //!   hash, we always derive the `storageRoot` slot from the node's children
@@ -61,6 +61,11 @@
 //!   partial path and re-hash it as if it were a standalone root node. See
 //!   the `children == 1` arm in [`HashMode::write_preimage`] and `hash_helper_inner`'s
 //!   `fake_root_extra_nibble` in `nodestore::hash`.
+//! - **If the node has children, its value must be an account.** The hash covers
+//!   the children only through `storageRoot`, so any other value would leave them
+//!   out. Hashing such a node fails with
+//!   [`HashError::MalformedAccountValue`](crate::HashError::MalformedAccountValue).
+//!   A node with children and no value is allowed.
 //!
 //! ## Where the storage root gets spliced
 //!

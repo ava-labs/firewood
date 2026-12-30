@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use firewood_storage::AreaIndex;
 use firewood_storage::FileIoError;
+use firewood_storage::HashError;
 use firewood_storage::HashMode;
 use firewood_storage::NodeHashAlgorithm;
 use firewood_storage::TrieHash;
@@ -271,6 +272,15 @@ pub enum Error {
     /// which hashes an empty value the same as no value.
     #[error("empty values are not stored under the Ethereum hash scheme, delete the key instead")]
     EmptyValue,
+
+    /// Under the Ethereum hash scheme, a batch leaves longer keys below a 32-byte
+    /// key whose value is not an account. The root hash covers those longer keys
+    /// only through the storage root in the account.
+    #[error(
+        "the value at key {} must be an account with a storage root under the Ethereum hash scheme, because longer keys start with that key",
+        hex::encode(key)
+    )]
+    MalformedAccountValue { key: Key },
 }
 
 impl From<std::convert::Infallible> for Error {
@@ -329,6 +339,18 @@ impl From<CreateProposalError> for Error {
             CreateProposalError::KeyTooLong { len, max } => Error::KeyTooLong { len, max },
             CreateProposalError::ValueTooLarge { len, max } => Error::ValueTooLarge { len, max },
             CreateProposalError::EmptyValue => Error::EmptyValue,
+            CreateProposalError::MalformedAccountValue { key } => {
+                Error::MalformedAccountValue { key }
+            }
+        }
+    }
+}
+
+impl From<HashError> for Error {
+    fn from(value: HashError) -> Self {
+        match value {
+            HashError::FileIo(err) => Error::FileIO(err),
+            HashError::MalformedAccountValue { key } => Error::MalformedAccountValue { key },
         }
     }
 }

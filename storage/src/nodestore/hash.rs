@@ -35,8 +35,29 @@ use crate::node::BranchNode;
 use crate::node::Node;
 use crate::rlp::EMPTY_TRIE_ROOT;
 use crate::rlp::RlpItem;
+use crate::rlp::RlpList;
 use crate::rlp::encode_list;
 use crate::rlp::replace_list_field;
+
+/// An error from hashing a trie.
+#[derive(Debug, thiserror::Error)]
+pub enum HashError {
+    /// A node could not be read.
+    #[error(transparent)]
+    FileIo(#[from] FileIoError),
+
+    /// A 32-byte key has longer keys below it, but its value is not an account.
+    /// The hash would leave the longer keys out. Only the Ethereum hash scheme
+    /// returns this.
+    #[error(
+        "under the Ethereum hash scheme, the value at key {} must be an account because longer keys start with it",
+        hex::encode(key)
+    )]
+    MalformedAccountValue {
+        /// The 32-byte key.
+        key: Box<[u8]>,
+    },
+}
 
 /// Wrapper around a path that makes sure we truncate what gets extended to the path after it goes out of scope
 /// This allows the same memory space to be reused for different path prefixes
@@ -128,12 +149,14 @@ where
     ///
     /// # Errors
     ///
-    /// Can return a `FileIoError` if it is unable to read a node that it is hashing.
+    /// Returns [`HashError::FileIo`] if a node cannot be read. Under the Ethereum hash
+    /// scheme, returns [`HashError::MalformedAccountValue`] if a 32-byte key has longer keys
+    /// below it and its value is not an account.
     pub fn hash_helper(
         &self,
         node: Node,
         mut root_path: Path,
-    ) -> Result<(MaybePersistedNode, HashType), FileIoError> {
+    ) -> Result<(MaybePersistedNode, HashType), HashError> {
         self.hash_helper_inner(node, PathGuard::from_path(&mut root_path), None)
     }
 
@@ -148,7 +171,7 @@ where
         mut node: Node,
         mut path_prefix: PathGuard<'_>,
         fake_root_extra_nibble: Option<PathComponent>,
-    ) -> Result<(MaybePersistedNode, HashType), FileIoError> {
+    ) -> Result<(MaybePersistedNode, HashType), HashError> {
         // If this is a branch, find all unhashed children and recursively hash them.
         trace!("hashing {node:?} at {path_prefix:?}");
         if let Node::Branch(ref mut b) = node {
@@ -238,7 +261,7 @@ where
         // For account-depth nodes (branch or leaf), persist the computed
         // storageRoot into the node's RLP-encoded value. Ethereum scheme only.
         if H::ALGORITHM.is_ethereum() {
-            update_account_storage_root(&mut node, &path_prefix);
+            update_account_storage_root(&mut node, &path_prefix)?;
         }
 
         // At this point, we either have a leaf or a branch with all children hashed.
@@ -354,6 +377,17 @@ pub fn fix_account_storage_root_value(
     replace_list_field(value, 2, storage_root.as_slice()).ok()
 }
 
+/// Returns whether `value` has a field for a storage root, which means that it is
+/// an RLP list whose first three fields are byte strings. Under the Ethereum hash
+/// scheme, the hash of a 32-byte key covers the keys below it only through that
+/// field.
+#[must_use]
+pub fn has_storage_root_field(value: &[u8]) -> bool {
+    RlpList::parse(value)
+        .and_then(|fields| fields.nth_bytes(2))
+        .is_ok()
+}
+
 /// Hash a node as the standalone root of an Ethereum storage trie.
 ///
 /// In Ethereum, an account with exactly one storage entry has a storage trie
@@ -383,12 +417,17 @@ pub fn hash_node_as_storage_trie_root_parts<H: HashMode, Prefix: SplitPath, Part
 }
 
 /// Persist the computed storageRoot into an account node's RLP-encoded value,
-/// in place. Only acts on nodes at account depth (64 nibbles) whose values are
-/// well-formed Ethereum account RLP.
+/// in place. Only acts on nodes at account depth (64 nibbles). A leaf whose value
+/// is not Ethereum account RLP is left unchanged.
 ///
 /// For branch accounts, the storage root is computed from the children's hashes.
 /// For leaf accounts (no storage sub-trie), the storage root is the empty trie hash.
-fn update_account_storage_root(node: &mut Node, path_prefix: &Path) {
+///
+/// # Errors
+///
+/// Returns [`HashError::MalformedAccountValue`] if the node has children and its
+/// value is not an account.
+fn update_account_storage_root(node: &mut Node, path_prefix: &Path) -> Result<(), HashError> {
     // Both lengths are usize counts of nibbles in a trie path, so their
     // sum cannot overflow on any platform firewood targets.
     let total_depth = path_prefix
@@ -396,14 +435,21 @@ fn update_account_storage_root(node: &mut Node, path_prefix: &Path) {
         .len()
         .wrapping_add(node.partial_path().0.len());
     if total_depth != 64 {
-        return;
+        return Ok(());
     }
 
     match node {
         Node::Branch(b) => {
             let Some(old_value) = b.value.as_ref() else {
-                return;
+                return Ok(());
             };
+            if !has_storage_root_field(old_value) {
+                let mut key = path_prefix.clone();
+                key.extend(b.partial_path.iter().copied());
+                return Err(HashError::MalformedAccountValue {
+                    key: key.bytes_iter().collect(),
+                });
+            }
             let child_hashes = b.children_hashes();
             if let Some(new_value) = fix_account_storage_root_value(old_value, &child_hashes) {
                 b.value = Some(new_value);
@@ -416,6 +462,7 @@ fn update_account_storage_root(node: &mut Node, path_prefix: &Path) {
             }
         }
     }
+    Ok(())
 }
 
 /// Encode one child slot of an account's storage branch as an [`RlpItem`].

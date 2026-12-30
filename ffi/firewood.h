@@ -211,7 +211,9 @@ enum BatchOp_Tag
   /**
    * Insert or update a key with a value.
    * The value may be empty (zero-length), except under the Ethereum hash
-   * scheme, which rejects an empty value.
+   * scheme, which rejects an empty value. That scheme also rejects the batch
+   * if longer keys start with a 32-byte key and the value at that key is not
+   * an RLP account.
    */
   BatchOp_Put,
   /**
