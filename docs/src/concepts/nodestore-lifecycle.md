@@ -6,8 +6,8 @@ state type `T` records what can be done with that revision:
 - `Committed`: a committed revision with no in-memory changes.
 - `Mutable<Propose>`: a proposal still being modified. It holds in-memory nodes,
   a delete list, and a parent.
-- `Arc<ImmutableProposal>`: a proposal that has been hashed and assigned
-  addresses.
+- `Arc<ImmutableProposal>`: a proposal that has been hashed. Its new nodes get
+  disk addresses later, when they are persisted.
 - `Mutable<Recon>`: a reconstruction workspace being modified. It holds
   in-memory nodes but no delete list or parent.
 - `Reconstructed`: a read-only view produced by reconstruction, which can be
