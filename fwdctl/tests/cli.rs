@@ -446,6 +446,59 @@ fn test_slow_fwdctl_dump_with_start_stop_and_max<H: HashMode>() {
 
 #[hash_mode]
 #[test]
+fn fwdctl_dump_excludes_keys_past_stop_key<H: HashMode>() {
+    with_tmpdir(|db_path| {
+        create_db(db_path, H::ALGORITHM);
+        insert_key_value(db_path, "a", "1");
+        insert_key_value(db_path, "c", "3");
+
+        // Stop key between two keys
+        cargo_bin_cmd!()
+            .args(["dump", "--stop-key", "b"])
+            .arg("--db")
+            .arg(db_path)
+            .assert()
+            .success()
+            .stdout(
+                "'a': '1'\nNext key is c, resume with \"--start-key=c\" or \"--start-key-hex=63\".\n",
+            );
+
+        // Stop key below the first key
+        cargo_bin_cmd!()
+            .args(["dump", "--stop-key", "0"])
+            .arg("--db")
+            .arg(db_path)
+            .assert()
+            .success()
+            .stdout("Next key is a, resume with \"--start-key=a\" or \"--start-key-hex=61\".\n");
+    });
+}
+
+#[hash_mode]
+#[test]
+fn fwdctl_dump_json_with_no_keys_is_an_empty_object<H: HashMode>() {
+    with_tmpdir(|tmp_dir| {
+        let db_path = tmp_dir.join("db");
+        create_db(&db_path, H::ALGORITHM);
+        insert_key_value(&db_path, "a", "1");
+
+        let json_file = tmp_dir.join("dump.json");
+        cargo_bin_cmd!()
+            .args(["dump", "--start-key", "b", "--output-format", "json"])
+            .arg("--output-file-name")
+            .arg(&json_file)
+            .arg("--db")
+            .arg(&db_path)
+            .assert()
+            .success();
+
+        let contents = fs::read_to_string(&json_file).expect("Should read dump.json file");
+        assert_eq!(contents, "{\n}\n");
+    });
+}
+
+#[hash_mode]
+#[test]
 fn test_slow_fwdctl_dump_with_csv_and_json<H: HashMode>() {
     with_tmpdir(|tmp_dir| {
         let db_path = tmp_dir.join("db");
