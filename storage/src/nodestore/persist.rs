@@ -30,6 +30,7 @@
 //! - Memory-efficient serialization with pre-allocated buffers
 
 use std::iter::FusedIterator;
+use std::num::NonZeroU64;
 use std::time::Instant;
 
 use bumpalo::Bump;
@@ -39,6 +40,7 @@ use firewood_metrics::firewood_histogram;
 
 use super::Committed;
 use super::NodeStore;
+use super::RootFooter;
 #[cfg(not(test))]
 use super::RootReader;
 use super::alloc::NodeAllocator;
@@ -169,11 +171,16 @@ impl<N: NodeReader + RootReader> Iterator for UnPersistedNodeIterator<'_, N> {
 fn serialize_node_to_bump<'a, H: HashMode>(
     bump: &'a bumpalo::Bump,
     shared_node: &crate::SharedNode,
+    footer: Option<&RootFooter>,
     node_allocator: &mut NodeAllocator<'_, impl WritableStorage>,
 ) -> Result<(&'a [u8], crate::LinearAddress, usize), FileIoError> {
     let mut bytes = bumpalo::collections::Vec::new_in(bump);
     let area_size_index = shared_node
-        .as_bytes::<H, _>(&mut bytes)
+        .as_bytes_with_trailer::<H, _>(&mut bytes, |out| {
+            if let Some(footer) = footer {
+                footer.write_to(out);
+            }
+        })
         .map_err(|e| node_allocator.io_error(e, 0, Some("allocate_node".to_owned())))?;
     let (persisted_address, _) = node_allocator.allocate_node(bytes.as_slice())?;
     bytes.shrink_to_fit();
@@ -188,13 +195,22 @@ impl<S: WritableStorage, H: HashMode> NodeStore<Committed, S, H> {
     ///
     /// Returns a [`FileIoError`] if any node cannot be written to storage.
     #[fastrace::trace(short_name = true)]
-    fn flush_nodes(&self, header: &mut NodeStoreHeader) -> Result<(), FileIoError> {
+    fn flush_nodes(
+        &self,
+        header: &mut NodeStoreHeader,
+        footer: Option<RootFooter>,
+    ) -> Result<(), FileIoError> {
         let flush_start = Instant::now();
 
         let mut node_allocator = NodeAllocator::new(self.storage.as_ref(), header);
         let mut bump = Bump::with_capacity(super::INITIAL_BUMP_SIZE);
 
-        self.process_unpersisted_nodes(&mut bump, &mut node_allocator, super::INITIAL_BUMP_SIZE)?;
+        self.process_unpersisted_nodes(
+            &mut bump,
+            &mut node_allocator,
+            super::INITIAL_BUMP_SIZE,
+            footer.as_ref(),
+        )?;
 
         firewood_histogram!(cheap: FLUSH_DURATION_SECONDS)
             .record(flush_start.elapsed().as_secs_f64());
@@ -207,6 +223,7 @@ impl<S: WritableStorage, H: HashMode> NodeStore<Committed, S, H> {
     ///
     /// This function iterates through all unpersisted nodes, serializes them into a bump allocator,
     /// and flushes them in batches when the bump allocator is about to overflow.
+    /// The root, which the iterator returns last, is written with `footer`.
     ///
     /// # Errors
     ///
@@ -216,17 +233,20 @@ impl<S: WritableStorage, H: HashMode> NodeStore<Committed, S, H> {
         bump: &mut bumpalo::Bump,
         node_allocator: &mut NodeAllocator<'_, S>,
         bump_size_limit: usize,
+        footer: Option<&RootFooter>,
     ) -> Result<(), FileIoError> {
         let mut allocated_objects = Vec::new();
         let mut allocated_len = 0_usize;
 
         // Process each unpersisted node directly from the iterator
-        for node in UnPersistedNodeIterator::new(self) {
+        let mut nodes = UnPersistedNodeIterator::new(self).peekable();
+        while let Some(node) = nodes.next() {
             let shared_node = node.as_shared_node(self).expect("in memory, so no IO");
+            let node_footer = footer.filter(|_| nodes.peek().is_none());
 
             // Serialize the node into the bump allocator
             let (slice, persisted_address, idx_size) =
-                serialize_node_to_bump::<H>(bump, &shared_node, node_allocator)?;
+                serialize_node_to_bump::<H>(bump, &shared_node, node_footer, node_allocator)?;
 
             // NOTE(#1488): we need to set the address so that the parent node can
             // reference it when they are serialized within the same batch.
@@ -296,15 +316,57 @@ impl<S: WritableStorage, H: HashMode> NodeStore<Committed, S, H> {
     /// Returns a [`FileIoError`] if any of the persistence operations fail.
     #[fastrace::trace(short_name = true)]
     pub fn persist(&self, header: &mut NodeStoreHeader) -> Result<(), FileIoError> {
-        // First persist all the nodes
-        self.flush_nodes(header)?;
+        // Backends without a node cache leave written nodes unpersisted, so
+        // persisting the head again would otherwise chain it to itself.
+        if let Some(seq) = self.kind.persisted_seq.get()
+            && header.last_seq() == Some(*seq)
+            && header.head_has_footer()
+        {
+            return Ok(());
+        }
+        let new_root = self
+            .kind
+            .root
+            .as_ref()
+            .is_some_and(|root| root.unpersisted().is_some());
+        // Archive mode keeps revisions in the `RootStore` and tracks no
+        // deleted nodes; its roots carry no footer. Neither does a root whose
+        // owner never supplied an expiry cutoff, nor one after `u64::MAX`,
+        // which only a corrupt header can reach.
+        let head_footer_seq = header.last_seq().filter(|_| header.head_has_footer());
+        let footer = header
+            .last_seq()
+            .map_or(Some(NonZeroU64::MIN), |last| last.checked_add(1))
+            .filter(|_| {
+                new_root && self.kind.expiry_tracked && self.deleted_node_tracking.is_enabled()
+            })
+            .map(|seq| RootFooter {
+                seq,
+                prior: header.root_address().filter(|_| head_footer_seq.is_some()),
+                expired: self.kind.expired,
+            });
+        self.flush_nodes(header, footer)?;
 
         // Set the root address in the header based on the persisted root
         let root_location = self.kind.root.as_ref().and_then(|child| {
             let (addr, hash) = child.persist_info()?;
             Some((addr, hash.clone().into_triehash()))
         });
+        let unchanged_root = root_location.as_ref().map(|(addr, _)| *addr) == header.root_address();
+        if footer.is_some() {
+            // A pre-v1.2 header ignores the footer flag and sequence number on
+            // reopen, so the chain would be lost.
+            header.upgrade_to_v1_2(root_location.as_ref().map(|(_, hash)| hash.clone()));
+        }
+        let head_footer_seq = footer
+            .map(|footer| footer.seq)
+            .or(head_footer_seq.filter(|_| unchanged_root));
         header.set_root_location(root_location);
+        header.set_head_footer_seq(head_footer_seq);
+        if let Some(footer) = footer {
+            // Set once: only a new root gets a footer.
+            let _ = self.kind.persisted_seq.set(footer.seq);
+        }
 
         // Finally persist the header
         header.flush_to(self.storage.as_ref())?;
@@ -555,6 +617,82 @@ mod tests {
         // inner_branch should come before root_branch
         assert!(leaf3_pos < inner_branch_pos);
         assert!(inner_branch_pos < root_pos);
+    }
+
+    fn persisted_leaf_store<H: HashMode>(
+        base: &Arc<NodeStore<Committed, MemStore, H>>,
+        value: &[u8],
+    ) -> NodeStore<Committed, MemStore, H> {
+        let mut store = NodeStore::new(base).unwrap();
+        store.root_mut().replace(create_leaf(&[1], value));
+        let store: ImmutableProposalNodeStore<_, H> = store.try_into().unwrap();
+        let mut committed = store.as_committed();
+        committed.set_expired(None);
+        committed
+    }
+
+    /// An owner that supplies no expiry cutoff cannot keep a chain readable as
+    /// it frees revisions, so its roots carry no footer.
+    #[hash_mode]
+    #[test]
+    fn persisting_without_a_cutoff_writes_no_footer<H: HashMode>() {
+        let mut header = NodeStoreHeader::new(H::ALGORITHM);
+        let base = Arc::new(NodeStore::<Committed, _, H>::new_empty_committed(
+            MemStore::new(Vec::new()).into(),
+            DeletedNodeTracking::Enabled,
+        ));
+        let mut store = NodeStore::new(&base).unwrap();
+        store.root_mut().replace(create_leaf(&[1], b"a"));
+        let store: ImmutableProposalNodeStore<_, H> = store.try_into().unwrap();
+        let committed = store.as_committed();
+
+        committed.persist(&mut header).unwrap();
+
+        assert_eq!(committed.persisted_seq(), None);
+        assert_eq!(header.last_seq(), None);
+        assert!(!header.head_has_footer());
+    }
+
+    /// Persisting the head again must not chain it to itself, even though a
+    /// `MemStore` leaves its nodes unpersisted.
+    #[hash_mode]
+    #[test]
+    fn persisting_the_head_twice_is_a_no_op<H: HashMode>() {
+        let mut header = NodeStoreHeader::new(H::ALGORITHM);
+        let base = Arc::new(NodeStore::<Committed, _, H>::new_empty_committed(
+            MemStore::new(Vec::new()).into(),
+            DeletedNodeTracking::Enabled,
+        ));
+        let committed = persisted_leaf_store(&base, b"a");
+
+        committed.persist(&mut header).unwrap();
+        let after_first = bytemuck::bytes_of(&header).to_vec();
+        committed.persist(&mut header).unwrap();
+
+        assert_eq!(bytemuck::bytes_of(&header), after_first.as_slice());
+        assert_eq!(committed.persisted_seq(), NonZeroU64::new(1));
+        assert_eq!(header.last_seq(), NonZeroU64::new(1));
+    }
+
+    /// A footer written under a pre-v1.2 header must be recorded in a header
+    /// that reopens with it.
+    #[hash_mode]
+    #[test]
+    fn persisting_a_footer_upgrades_a_pre_v1_2_header<H: HashMode>() {
+        let mut header = NodeStoreHeader::new(H::ALGORITHM);
+        header.downgrade_to_v1();
+        let base = Arc::new(NodeStore::<Committed, _, H>::new_empty_committed(
+            MemStore::new(Vec::new()).into(),
+            DeletedNodeTracking::Enabled,
+        ));
+        let committed = persisted_leaf_store(&base, b"a");
+
+        committed.persist(&mut header).unwrap();
+
+        let storage = MemStore::new(bytemuck::bytes_of(&header).to_vec());
+        let reopened = NodeStoreHeader::read_from_storage(&storage, H::ALGORITHM).unwrap();
+        assert!(reopened.head_has_footer());
+        assert_eq!(reopened.last_seq(), NonZeroU64::new(1));
     }
 
     #[hash_mode]
