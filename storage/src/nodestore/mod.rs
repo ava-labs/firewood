@@ -22,12 +22,12 @@
 //! - [`NodeStore<T, S>`] - The main nodestore container parameterized by state type and storage
 //!
 //! `T` is one of the following state types:
-//! - [`Committed`] - A committed revision, which no longer changes. It is written to disk in
-//!   the background, so some of its nodes may still be only in memory.
+//! - [`Committed`] - A committed revision. Its contents never change. Its new nodes stay in
+//!   memory until they are persisted.
 //! - [`Mutable<Propose>`] - A proposal that is still being modified. It has in-memory nodes, a
 //!   delete list, and a parent.
-//! - [`ImmutableProposal`] - A proposal that has been hashed and no longer changes. Its new nodes
-//!   get disk addresses later, when they are persisted.
+//! - [`ImmutableProposal`] - A proposal that has been hashed. Its contents never change. Its new
+//!   nodes have no disk address until the proposal is committed and they are persisted.
 //! - [`Mutable<Recon>`] - A reconstruction that is still being modified. It has in-memory nodes,
 //!   but no delete list or parent.
 //! - [`Reconstructed`] - A read-only view produced by a reconstruction. It can be reconstructed
@@ -876,7 +876,7 @@ impl<S, H> ImmutableProposal<S, H> {
 /// 2. Create a [`Mutable<Propose>`] from a [Committed] or [`Arc<ImmutableProposal>`] parent using [`NodeStore::new`].
 /// 3. Apply batch operations to the mutable proposal via `Merkle` insert/remove.
 /// 4. Convert to [`Arc<ImmutableProposal>`] via [`TryFrom`], which hashes the nodes.
-/// 5. Commit to a new [Committed] revision via [`NodeStore::as_committed`] or [`From<ImmutableProposal>`].
+/// 5. Commit to a new [Committed] revision via [`NodeStore::as_committed`].
 ///
 /// # Reconstruction lifecycle
 ///
@@ -1228,7 +1228,7 @@ impl<S: ReadableStorage, H: HashMode> TryFrom<MutableProposalNodeStore<S, H>>
             return Ok(nodestore);
         };
 
-        // Hashes the trie with an empty path and returns the address of the new root.
+        // Hashes the trie with an empty path and returns the new root and its hash.
         let (root, root_hash) = nodestore.hash_helper(root, Path::new())?;
 
         let immutable_proposal =

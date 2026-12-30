@@ -3,11 +3,12 @@
 A `NodeStore<T, S, H>` in `firewood-storage` holds one revision of the trie. The
 state type `T` records what can be done with that revision:
 
-- `Committed`: a committed revision with no in-memory changes.
+- `Committed`: a committed revision. Its new nodes stay in memory until they are
+  persisted.
 - `Mutable<Propose>`: a proposal still being modified. It holds in-memory nodes,
   a delete list, and a parent.
-- `Arc<ImmutableProposal>`: a proposal that has been hashed. Its new nodes get
-  disk addresses later, when they are persisted.
+- `Arc<ImmutableProposal>`: a proposal that has been hashed. Its new nodes have no
+  disk address until the proposal is committed and they are persisted.
 - `Mutable<Recon>`: a reconstruction workspace being modified. It holds
   in-memory nodes but no delete list or parent.
 - `Reconstructed`: a read-only view produced by reconstruction, which can be
