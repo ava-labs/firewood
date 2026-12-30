@@ -256,7 +256,7 @@ impl<H: HashMode> RevisionManager<H> {
             header.flush_to(storage.as_ref())?;
             info!("upgraded database header to firewood-v1.2");
         }
-        let nodestore = Arc::new(nodestore);
+        let in_memory_revisions = Self::recover_revisions(nodestore, &mut header, &config);
         let root_store = config
             .root_store
             .then(|| {
@@ -272,9 +272,12 @@ impl<H: HashMode> RevisionManager<H> {
             storage.set_len(NodeStoreHeader::SIZE)?;
         }
 
+        // Oldest first, so a newer revision wins when two share a root hash.
         let mut by_hash = HashMap::new();
-        if let Some(hash) = nodestore.root_hash().or_else(H::default_root_hash) {
-            by_hash.insert(hash, nodestore.clone());
+        for revision in &in_memory_revisions {
+            if let Some(hash) = revision.root_hash().or_else(H::default_root_hash) {
+                by_hash.insert(hash, revision.clone());
+            }
         }
 
         let persist_worker = PersistWorker::new(
@@ -287,7 +290,7 @@ impl<H: HashMode> RevisionManager<H> {
 
         let manager = Self {
             max_revisions: config.manager.max_revisions,
-            in_memory_revisions: RwLock::new(VecDeque::from([nodestore.clone()])),
+            in_memory_revisions: RwLock::new(in_memory_revisions),
             by_hash: RwLock::new(by_hash),
             proposals: Mutex::new(Default::default()),
             threadpool: OnceLock::new(),
@@ -315,6 +318,21 @@ impl<H: HashMode> RevisionManager<H> {
 }
 
 impl<H: HashMode> RevisionManager<H> {
+    /// Returns `head` and the revisions linked from it, oldest first. In
+    /// archive mode the `RootStore` serves older revisions.
+    fn recover_revisions(
+        mut head: NodeStore<Committed, FileBacked, H>,
+        header: &mut NodeStoreHeader,
+        config: &ConfigManager,
+    ) -> VecDeque<CommittedRevision<H>> {
+        let older = if config.root_store {
+            Vec::new()
+        } else {
+            head.recover_prior_revisions(header, config.manager.max_revisions)
+        };
+        older.into_iter().chain([head]).map(Arc::new).collect()
+    }
+
     /// Commit a proposal
     /// To commit a proposal involves a few steps:
     /// 1. Check if the persist worker has failed.

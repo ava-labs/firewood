@@ -227,6 +227,26 @@ where
             })
             .unwrap_or_default();
 
+        // Older revisions linked from the root are live too. Their stats are
+        // not collected, so they don't double-count shared nodes.
+        let chain = self
+            .root_chain(header, usize::MAX)
+            .unwrap_or_else(|(error, chain)| {
+                errors.push(CheckerError::RootChain(error));
+                chain
+            });
+        for (root_address, root_hash, _) in chain.older {
+            let (_, chain_errors) = self.visit_trie(
+                root_address,
+                root_hash,
+                &mut visited,
+                opt.progress_bar.as_ref(),
+                opt.hash_check,
+                true,
+            );
+            errors.extend(chain_errors);
+        }
+
         // 3. check the free list - this can happen in parallel with the trie traversal
         if let Some(progress_bar) = &opt.progress_bar {
             progress_bar.set_message("Traversing free lists...");
