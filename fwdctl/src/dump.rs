@@ -176,11 +176,16 @@ pub(super) fn run(opts: &Options) -> Result<(), api::Error> {
     while let Some(item) = iter.next() {
         match item {
             Ok((key, value)) => {
+                if stop_key.as_ref().is_some_and(|stop_key| key > *stop_key) {
+                    handle_next_key(Some(Ok((key, value))));
+                    break;
+                }
+
                 output_handler.handle_record(&key, &value)?;
 
                 key_count = key_count.saturating_add(1);
 
-                if (stop_key.as_ref().is_some_and(|stop_key| key >= *stop_key))
+                if (stop_key.as_ref().is_some_and(|stop_key| key == *stop_key))
                     || key_count_exceeded(opts.max_key_count, key_count)
                 {
                     handle_next_key(iter.next());
@@ -297,6 +302,9 @@ impl OutputHandler for JsonOutputHandler {
     }
 
     fn flush(&mut self) -> Result<(), std::io::Error> {
+        if self.is_first {
+            self.writer.write_all(b"{")?;
+        }
         let _ = self.writer.write(b"\n}\n");
         self.writer.flush()?;
         Ok(())
