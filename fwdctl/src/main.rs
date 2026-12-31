@@ -20,6 +20,7 @@ pub mod insert;
 pub mod key;
 #[cfg(feature = "launch")]
 pub mod launch;
+pub mod proof;
 pub mod replay;
 pub mod root;
 
@@ -83,6 +84,8 @@ enum Commands {
     Insert(insert::Options),
     /// Get values associated with a key
     Get(get::Options),
+    /// Print the proof for a key, whether it is present or absent
+    Proof(proof::Options),
     /// Delete values associated with a key
     Delete(delete::Options),
     /// Restore database from a dump file
@@ -113,6 +116,7 @@ fn main() -> Result<(), api::Error> {
         Commands::Create(opts) => create::run(opts),
         Commands::Insert(opts) => insert::run(opts),
         Commands::Get(opts) => get::run(opts),
+        Commands::Proof(opts) => proof::run(opts),
         Commands::Delete(opts) => delete::run(opts),
         Commands::Import(opts) => import::run(opts),
         Commands::Root(opts) => root::run(opts),

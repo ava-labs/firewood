@@ -959,3 +959,144 @@ fn fwdctl_insert_enforces_the_key_length_limit<H: HashMode>() {
             )));
     });
 }
+
+#[hash_mode]
+#[test]
+fn fwdctl_proof_present_key<H: HashMode>() {
+    with_tmpdir(|db_path| {
+        create_db(db_path, H::ALGORITHM);
+        insert_key_value(db_path, "year", "2023");
+
+        cargo_bin_cmd!()
+            .args(["proof", "year"])
+            .arg("--db")
+            .arg(db_path)
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("key: 0x79656172\n"))
+            .stdout(predicate::str::contains("status: present\n"))
+            .stdout(predicate::str::contains("value: 0x32303233\n"))
+            .stdout(predicate::str::contains("node 0:\n"));
+    });
+}
+
+#[hash_mode]
+#[test]
+fn fwdctl_proof_absent_key<H: HashMode>() {
+    with_tmpdir(|db_path| {
+        create_db(db_path, H::ALGORITHM);
+        insert_key_value(db_path, "year", "2023");
+
+        cargo_bin_cmd!()
+            .args(["proof", "month"])
+            .arg("--db")
+            .arg(db_path)
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("status: absent\n"))
+            .stdout(predicate::str::contains("status: present").not())
+            .stdout(predicate::str::contains("node 0:\n"));
+    });
+}
+
+#[hash_mode]
+#[test]
+fn fwdctl_proof_shared_prefix_has_several_nodes<H: HashMode>() {
+    with_tmpdir(|db_path| {
+        create_db(db_path, H::ALGORITHM);
+        for (key, value) in [
+            ("apple1", "one"),
+            ("apple2", "two"),
+            ("apple3", "three"),
+            ("banana", "yellow"),
+        ] {
+            insert_key_value(db_path, key, value);
+        }
+
+        for (key, status) in [("apple2", "present"), ("apple9", "absent")] {
+            cargo_bin_cmd!()
+                .args(["proof", key])
+                .arg("--db")
+                .arg(db_path)
+                .assert()
+                .success()
+                .stdout(predicate::str::contains(format!("status: {status}\n")))
+                .stdout(predicate::str::contains("node 1:\n"));
+        }
+    });
+}
+
+#[hash_mode]
+#[test]
+fn fwdctl_proof_hex_matches_plain_key<H: HashMode>() {
+    with_tmpdir(|db_path| {
+        create_db(db_path, H::ALGORITHM);
+        insert_key_value(db_path, "year", "2023");
+
+        let plain = cargo_bin_cmd!()
+            .args(["proof", "year"])
+            .arg("--db")
+            .arg(db_path)
+            .output()
+            .unwrap();
+        let hex = cargo_bin_cmd!()
+            .args(["proof", "--hex", "79656172"])
+            .arg("--db")
+            .arg(db_path)
+            .output()
+            .unwrap();
+        assert!(plain.status.success(), "plain proof failed: {plain:?}");
+        assert!(hex.status.success(), "hex proof failed: {hex:?}");
+        assert!(String::from_utf8_lossy(&hex.stdout).contains("status: present\n"));
+        assert_eq!(plain.stdout, hex.stdout);
+    });
+}
+
+#[hash_mode]
+#[test]
+fn fwdctl_proof_empty_db<H: HashMode>() {
+    with_tmpdir(|db_path| {
+        create_db(db_path, H::ALGORITHM);
+
+        cargo_bin_cmd!()
+            .args(["proof", "year"])
+            .arg("--db")
+            .arg(db_path)
+            .assert()
+            .success()
+            .stdout("Database is empty\n");
+    });
+}
+
+#[hash_mode]
+#[test]
+fn fwdctl_proof_root_matches_root_command<H: HashMode>() {
+    with_tmpdir(|db_path| {
+        create_db(db_path, H::ALGORITHM);
+        insert_key_value(db_path, "year", "2023");
+        insert_key_value(db_path, "month", "12");
+
+        let root_output = cargo_bin_cmd!()
+            .arg("root")
+            .arg("--db")
+            .arg(db_path)
+            .output()
+            .unwrap();
+        assert!(root_output.status.success());
+        let root_text = String::from_utf8(root_output.stdout).unwrap();
+        let root_hex = root_text
+            .trim()
+            .strip_prefix("Some(")
+            .and_then(|rest| rest.strip_suffix(')'))
+            .unwrap();
+        let expected = format!("root: 0x{root_hex}\n");
+
+        cargo_bin_cmd!()
+            .args(["proof", "year"])
+            .arg("--db")
+            .arg(db_path)
+            .assert()
+            .success()
+            .stdout(predicate::str::starts_with(expected));
+    });
+}
