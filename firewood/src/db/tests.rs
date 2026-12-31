@@ -2,6 +2,7 @@
 // See the file LICENSE.md for licensing terms.
 
 mod concurrent_rebase;
+mod dropped_proposal;
 mod first_persist_crash;
 mod merge;
 mod proposal_parent;

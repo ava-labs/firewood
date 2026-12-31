@@ -158,6 +158,8 @@ pub use root_store::RootStore;
 pub use test_utils::SeededRng;
 #[cfg(any(test, feature = "test_utils"))]
 pub use test_utils::TestRecorder;
+#[cfg(any(test, feature = "test_utils"))]
+pub use test_utils::rlp_encode_account;
 pub use trie_hash::InvalidTrieHashLength;
 pub use trie_hash::TrieHash;
 pub use tries::DuplicateKeyError;
