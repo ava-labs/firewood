@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798700617332,
+  "lastUpdate": 1798701032902,
   "repoUrl": "https://github.com/ava-labs/firewood",
   "entries": {
     "C-Chain Reexecution with Firewood": [
@@ -13018,6 +13018,53 @@ window.BENCHMARK_DATA = {
           {
             "name": "BenchmarkReexecuteRange/[33000001,33500000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - block_accept_ms/ggas",
             "value": 5937.606062688144,
+            "unit": "block_accept_ms/ggas"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "bernard-avalabs",
+            "username": "bernard-avalabs",
+            "email": "53795885+bernard-avalabs@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "b2e987cb02fb09872f5c60e062ea63fd06894d52",
+          "message": "docs: fix links that newer Rust versions reject (#2518)\n\n## Why this should be merged\n\nThe docs job has failed on every PR since Rust 1.101 was released on\nDecember 24. CI uses the latest stable Rust, and newer versions reject\nsix links that older versions accepted. The job is required, so no PR\ncan pass CI until this is fixed.\n\n## How this works\n\n- Three links in the `proofs` module docs name functions that are at the\ncrate root and not in the module. They now use the full path.\n- A comment in `storage/src/nodestore/mod.rs` links to three types that\ndo not exist. It was attached to a `use` line, so it was never\npublished. I moved its description of the nodestore states into the list\nin the module docs, brought it up to date, and removed the rest.\n\nThis also corrects a statement in the code docs and the book. They said\nthat a hashed proposal has been assigned addresses, but nodes get disk\naddresses only when they are persisted.\n\n## How this was tested\n\nThe docs build without errors on the 1.101 and 1.102 nightlies. On main,\nthe 1.101 nightly reports the first three links and the 1.102 nightly\nreports all six.\n\nRequired CI checks pass, including the docs job on stable Rust 1.101.\n\n## Breaking Changes\n\nNone.",
+          "timestamp": "2026-12-30T20:39:30Z",
+          "url": "https://github.com/ava-labs/firewood/commit/b2e987cb02fb09872f5c60e062ea63fd06894d52"
+        },
+        "date": 1798701031992,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "BenchmarkReexecuteRange/[40000001,41000000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - mgas/s",
+            "value": 168.6760851195866,
+            "unit": "mgas/s"
+          },
+          {
+            "name": "BenchmarkReexecuteRange/[40000001,41000000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - ms/ggas",
+            "value": 5928.522702498272,
+            "unit": "ms/ggas"
+          },
+          {
+            "name": "BenchmarkReexecuteRange/[40000001,41000000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - block_parse_ms/ggas",
+            "value": 99.30937532346472,
+            "unit": "block_parse_ms/ggas"
+          },
+          {
+            "name": "BenchmarkReexecuteRange/[40000001,41000000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - block_verify_ms/ggas",
+            "value": 4.677709929634038,
+            "unit": "block_verify_ms/ggas"
+          },
+          {
+            "name": "BenchmarkReexecuteRange/[40000001,41000000]-Config-firewood-Runner-avago-runner-i4i-2xlarge-local-ssd - block_accept_ms/ggas",
+            "value": 5821.874976545575,
             "unit": "block_accept_ms/ggas"
           }
         ]
