@@ -8,6 +8,7 @@ use firewood_storage::EthHash;
 use firewood_storage::HashMode;
 use firewood_storage::MemStore;
 use firewood_storage::NodeStore;
+pub(super) use firewood_storage::rlp_encode_account;
 use hash_db::Hasher;
 use plain_hasher::PlainHasher;
 use sha3::Digest;
@@ -233,23 +234,6 @@ pub(super) fn empty_code_hash() -> [u8; 32] {
 /// Keccak256 of RLP-encoded empty string (0x80) — the hash of an empty storage trie.
 fn empty_trie_root() -> [u8; 32] {
     Keccak256::digest(rlp::NULL_RLP).into()
-}
-
-/// RLP-encode an Ethereum account value: [nonce, balance, storageRoot, codeHash].
-pub(super) fn rlp_encode_account(
-    nonce: u64,
-    balance: u64,
-    storage_root: &[u8; 32],
-    code_hash: &[u8; 32],
-) -> Box<[u8]> {
-    use rlp::RlpStream;
-
-    let mut rlp = RlpStream::new_list(4);
-    rlp.append(&nonce);
-    rlp.append(&balance);
-    rlp.append(&storage_root.as_slice());
-    rlp.append(&code_hash.as_slice());
-    rlp.out().to_vec().into_boxed_slice()
 }
 
 /// RLP-encode a 32-byte storage slot value.
